@@ -437,7 +437,31 @@ static const Font *lumiose_model_v2(uint64_t type) {
     return &lumiose_ui_model_v2;
 }
 
+// \\\Matroskin///:
+// [Matroskin] Chat font types leave all existing game font requests intact.
 static const Font *font_for(uint64_t type) {
+    if (type == 0x43485443u) {
+        static const Font capability = {.addr = 0, .size = 1};
+        return &capability;
+    }
+    if (type == 0x43485452u || type == 0x43485442u) {
+        static Font chat[2];
+        static bool tried[2];
+        const int weight = type == 0x43485442u;
+        if (!tried[weight]) {
+            tried[weight] = true;
+            char path[4096];
+            const char *windows = getenv("WINDIR");
+            const int n = snprintf(path,sizeof path,"%s/Fonts/%s",windows ? windows : "C:/Windows",weight ? "seguisb.ttf" : "segoeui.ttf");
+            if (n > 0 && (size_t)n < sizeof path) load_lumiose_ui_font(path,&chat[weight]);
+            // [Matroskin] Other hosts use the existing bundled regular and bold faces.
+            if (!chat[weight].addr && rt_resource(weight ? "DejaVuSans-Bold.ttf" : "DejaVuSans.ttf",
+                    weight ? "third_party/fonts/DejaVu/DejaVuSans-Bold.ttf" : "third_party/fonts/DejaVu/DejaVuSans.ttf",path,sizeof path))
+                load_lumiose_ui_font(path,&chat[weight]);
+        }
+        return &chat[weight];
+    }
+
     if (type == LUMIOSE_UI_MODEL_V2_TYPE) {
         static const Font capability = {.addr = 0, .size = LUMIOSE_UI_MODEL_V2_CAPABILITY};
         return &capability;
