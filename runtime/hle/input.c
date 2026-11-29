@@ -1664,7 +1664,20 @@ static void shortcut_tick(uint64_t frame, uint64_t state) {
     atomic_store(&shortcut_buttons, bits);
 }
 static _Atomic int lumiose_chat_wheel_pending;  // Retained if the bridge ring is full.
+static _Atomic uint64_t guild_input_until, guild_wheel;
 extern int lumiose_scroll_menu_open(void);
+
+static bool guild_input_active(void) {
+    return SDL_GetTicks() < atomic_load(&guild_input_until);
+}
+
+HLE_FUNC("vmp_recomp_guild_wheel", lumiose_guild_wheel) {
+    const bool active = c->x[0] != 0;
+    // Stop intercepting input if the guest closes or stops presenting the window.
+    atomic_store(&guild_input_until, active ? SDL_GetTicks() + 350 : 0);
+    const uint64_t wheel = atomic_exchange(&guild_wheel, 0);
+    c->x[0] = active ? wheel : 0;
+}
 
 // The pre-1.4.4 mod has no chat-focus signal. Keyboard chat mode is entered
 // explicitly with Enter and exited with Escape or when the keyboard opens.
@@ -1796,6 +1809,8 @@ void input_reset(void) {
     // Drop the previously held game buttons until the next controller event.
     atomic_store(&pad_buttons, 0);
     atomic_store(&lumiose_chat_wheel_pending, 0);
+    atomic_store(&guild_input_until, 0);
+    atomic_store(&guild_wheel, 0);
     atomic_store(&legacy_chat_mode, false);
     pthread_mutex_lock(&legacy_chat_lock);
     legacy_chat_read = legacy_chat_write = 0;
@@ -2242,6 +2257,18 @@ static uint64_t touch_position(float x, float y) {
     uint32_t tx = (uint32_t)(x * 1280.0f / w), ty = (uint32_t)(y * 720.0f / h);
     return TOUCH_VALID | ((uint64_t)ty << 32) | tx;
 }
+
+static void guild_queue_wheel(float x, float y, int steps) {
+    const uint64_t touch = touch_position(x, y);
+    if (!touch) return;
+    const uint64_t point = ((touch >> 16) & 0xffff0000u) | (touch & 0xffffu);
+    uint64_t previous = atomic_load(&guild_wheel), next;
+    do {
+        const int sum = (uint32_t)previous == point ? (int16_t)(previous >> 48) + steps : steps;
+        const int bounded = sum > 20 ? 20 : sum < -20 ? -20 : sum;
+        next = ((uint64_t)(uint16_t)bounded << 48) | point;
+    } while (!atomic_compare_exchange_weak(&guild_wheel, &previous, next));
+}
 static int party_button_for_state(unsigned selected, unsigned out) {
     return selected && selected <= 6 && selected == out ? BTN_DOWN : BTN_UP;
 }
@@ -2462,7 +2489,9 @@ void input_mouse_update(SDL_Window *w) {
     }
     bool want = g_settings.mouse_camera == MOUSE_CAM_CAPTURED && !menu_cursor_needed() && !input_user_blocked_any() &&
                 !mouse_touch_enabled() && (SDL_GetWindowFlags(w) & SDL_WINDOW_INPUT_FOCUS);
-    if (!want && (pad || keys_down[SDL_SCANCODE_LALT] || game_mouse_menu_active() || lumiose_scroll_menu_open()) && (SDL_GetWindowFlags(w) & SDL_WINDOW_INPUT_FOCUS)) {
+    if (guild_input_active()) want = false;
+    if (!want && (pad || keys_down[SDL_SCANCODE_LALT] || game_mouse_menu_active() || lumiose_scroll_menu_open() || guild_input_active()) &&
+        (SDL_GetWindowFlags(w) & SDL_WINDOW_INPUT_FOCUS)) {
         SDL_ShowCursor(); cursor_hidden = false;
     }
     if (want == mouse_held) return;
@@ -2692,6 +2721,13 @@ void input_handle_event(const SDL_Event *e) {
         recompute_pad();
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: {
+        if (guild_input_active() && !menu_input_captured()) {
+            if (e->button.button == SDL_BUTTON_LEFT && e->type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+                const uint64_t p = touch_position(e->button.x, e->button.y);
+                touch_active = p; touch_pending = p;
+            }
+            break;
+        }
         uint64_t scene = za_menu_state();
         if(scene==ZA_MOVES_STATE&&!menu_input_captured()&&!lumiose_scroll_menu_open()){
             int w=0,h=0;if(touch_window)SDL_GetWindowSize(touch_window,&w,&h);
@@ -2893,6 +2929,10 @@ void input_handle_event(const SDL_Event *e) {
         fraction += y;
         int steps = (int)fraction;
         fraction -= steps;
+        if (guild_input_active()) {
+            if (steps) guild_queue_wheel(e->wheel.mouse_x, e->wheel.mouse_y, steps);
+            break;
+        }
         uint64_t wheel_scene = za_menu_state();
         if(steps&&(wheel_scene==ZA_SHOP_STATE||wheel_scene==ZA_OUTFITS_STATE))za_mouse_ui_cancel();
         if(steps&&za_shop_quantity_active()){

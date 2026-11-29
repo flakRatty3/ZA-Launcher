@@ -43,6 +43,7 @@ void lumiose_chat_native_pad_change(const char *text,int action) {
     pthread_mutex_unlock(&pad_lock);
 }
 static void pad_updates(void) {
+    // The controller keyboard hands edits back to the native composer through this locked mailbox.
     pthread_mutex_lock(&pad_lock);
     if(pad_changed) { memcpy(draft,pad_text,121);cursor=strlen(draft);owns_draft=true;dirty=true;select_all=false;pad_changed=false; }
     if(pad_action>0)send_pending=true;
@@ -51,6 +52,7 @@ static void pad_updates(void) {
 }
 
 static size_t previous(size_t p) {
+    // Caret indices are byte offsets. Move over a whole UTF-8 code point before editing.
     if (p) { --p; while (p && ((unsigned char)draft[p] & 0xc0) == 0x80) --p; }
     return p;
 }

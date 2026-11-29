@@ -51,6 +51,7 @@ bool lumiose_chat_bridge_enqueue(LumioseChatBridge *b, uint16_t cmd, int16_t arg
     if (!b || cmd < LUMIOSE_CHAT_FOCUS || cmd > LUMIOSE_CHAT_HOVER_SCROLL) return false;
     uint32_t state = __atomic_load_n(&b->state, __ATOMIC_ACQUIRE);
     uint32_t version = __atomic_load_n(&b->version, __ATOMIC_ACQUIRE);
+    // Guild forms share the text bridge and own it until their field editor closes.
     bool edit = version >= 2 && (state & LUMIOSE_CHAT_FIELD_EDIT);
     if (state & LUMIOSE_CHAT_KEYBOARD) return false;
     if (cmd == LUMIOSE_CHAT_EDIT) {
@@ -67,6 +68,7 @@ bool lumiose_chat_bridge_enqueue(LumioseChatBridge *b, uint16_t cmd, int16_t arg
     uint32_t head = __atomic_load_n(&b->head, __ATOMIC_RELAXED);
     uint32_t done = __atomic_load_n(&b->done, __ATOMIC_ACQUIRE);
     if ((uint32_t)(head - done) >= 16) return false;
+    // All text commands share one buffer. Wait for the guest to consume the preceding command before replacing it.
     if (cmd == LUMIOSE_CHAT_SET_DRAFT || cmd == LUMIOSE_CHAT_SEND_TEXT) {
         size_t n;
         if (head != done || !valid_text(text, &n)) return false;
