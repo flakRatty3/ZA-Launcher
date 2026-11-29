@@ -180,6 +180,7 @@ def discover_camera(module, starts=None):
         searches = _camera_string_refs(module, insns)
         if not searches:
             continue
+        # [Matroskin] Require a single diagnostic signature before assigning a camera query function.
         if len(searches) != 1:
             raise ValueError('Camera search contains mixed diagnostic signatures')
         kind, refs = next(iter(searches.items()))

@@ -1,7 +1,9 @@
+# \\\\\Matroskin///:
 param(
     [Parameter(Mandatory = $true)][string]$Output
 )
 
+# [Matroskin] Compile the importer against the Windows Imaging assemblies available to the launcher.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationCore, WindowsBase, System.Xaml
 $assemblies = @([System.Windows.Media.Imaging.BitmapDecoder].Assembly.Location,

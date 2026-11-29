@@ -43,7 +43,7 @@ void lumiose_chat_native_pad_change(const char *text,int action) {
     pthread_mutex_unlock(&pad_lock);
 }
 static void pad_updates(void) {
-    // The controller keyboard hands edits back to the native composer through this locked mailbox.
+    // [Matroskin] The controller keyboard hands edits back to the native composer through this locked mailbox.
     pthread_mutex_lock(&pad_lock);
     if(pad_changed) { memcpy(draft,pad_text,121);cursor=strlen(draft);owns_draft=true;dirty=true;select_all=false;pad_changed=false; }
     if(pad_action>0)send_pending=true;
@@ -52,7 +52,7 @@ static void pad_updates(void) {
 }
 
 static size_t previous(size_t p) {
-    // Caret indices are byte offsets. Move over a whole UTF-8 code point before editing.
+    // [Matroskin] Caret indices are byte offsets. Move over a whole UTF-8 code point before editing.
     if (p) { --p; while (p && ((unsigned char)draft[p] & 0xc0) == 0x80) --p; }
     return p;
 }
@@ -115,6 +115,7 @@ bool lumiose_chat_native_pointer(float x,float y,float wheel,bool click) {
     if(in_rect(layout.send,x,y))return lumiose_chat_native_click(true);
     if(in_rect(layout.field,x,y)) {
         if(!lumiose_chat_native_click(false))return false;
+        // [Matroskin] A previously rendered draft cannot supply caret offsets for newer text.
         if(focused&&owns_draft&&layout.draft_hash==lumiose_chat_hash(draft)) {
             float nearest=FLT_MAX;
             for(size_t i=0;i<=strlen(draft);++i) {

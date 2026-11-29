@@ -2,7 +2,7 @@
 #include <SDL3/SDL.h>
 #include <stdbool.h>
 
-// The SDL event thread owns editing. The render thread uses the guarded key grid mailbox.
+// [Matroskin] The SDL event thread owns editing. The render thread uses the guarded key grid mailbox.
 void lumiose_chat_native_tick(void);
 bool lumiose_chat_native_event(const SDL_Event *event);
 bool lumiose_chat_native_wants_text(void);

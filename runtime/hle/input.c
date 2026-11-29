@@ -1673,7 +1673,7 @@ static bool guild_input_active(void) {
 
 HLE_FUNC("vmp_recomp_guild_wheel", lumiose_guild_wheel) {
     const bool active = c->x[0] != 0;
-    // Stop intercepting input if the guest closes or stops presenting the window.
+    // [Matroskin] Stop intercepting input if the guest closes or stops presenting the window.
     atomic_store(&guild_input_until, active ? SDL_GetTicks() + 350 : 0);
     const uint64_t wheel = atomic_exchange(&guild_wheel, 0);
     c->x[0] = active ? wheel : 0;
@@ -2258,6 +2258,7 @@ static uint64_t touch_position(float x, float y) {
     return TOUCH_VALID | ((uint64_t)ty << 32) | tx;
 }
 
+// [Matroskin] Send Guild wheel input together with its pointer position so the guest can choose the list.
 static void guild_queue_wheel(float x, float y, int steps) {
     const uint64_t touch = touch_position(x, y);
     if (!touch) return;

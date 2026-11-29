@@ -1407,6 +1407,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         uint32_t mode = IN(uint32_t, 0);
 #ifdef _WIN32
         const char *filename = guest_path[0] == '/' ? guest_path + 1 : guest_path;
+        // [Matroskin] Prepare the pixel file only for the dedicated guest SD card read.
         if (fs->sdcard && mode == 1 && !strcmp(filename, "guild-logo.rgba") && !plat_guild_logo_prepare(p)) {
             resp->result = FS_PATH_NOT_FOUND;
             break;

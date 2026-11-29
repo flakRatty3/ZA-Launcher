@@ -1273,6 +1273,7 @@ RT_ON_RESET(menu_reset) {
 }
 
 int osk_chat_keys(char*,size_t,int,bool,float,ImFont*,bool,PadLayout);
+// [Matroskin] Draw the controller keys over the live UI and return edits through the native composer mailbox.
 static void live_chat_keyboard_draw(ImGuiIO &io,float scale) {
     char text[121];
     if(!lumiose_chat_native_pad_copy(text))return;

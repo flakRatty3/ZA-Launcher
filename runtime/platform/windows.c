@@ -861,6 +861,7 @@ void plat_guild_logo_init(void) {
     guild_logo_folder(dir, sizeof dir);
 }
 
+// [Matroskin] Bound the worker lifetime so the guest file request cannot wait indefinitely on decoding.
 bool plat_guild_logo_prepare(const char *output) {
     char dir[2048], tool[2048];
     if (!guild_logo_folder(dir, sizeof dir) || !guild_logo_path(tool, sizeof tool, "guild-logo-import.exe")) return false;

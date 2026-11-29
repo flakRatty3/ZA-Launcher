@@ -145,6 +145,7 @@ static int osk_keys_impl(char *text, size_t cap, int max_chars, bool appearing, 
 int osk_keys(char *t,size_t n,int max,bool appearing,float scale,ImFont *font,bool upper,PadLayout layout) {
     return osk_keys_impl(t,n,max,appearing,scale,font,upper,layout,true);
 }
+// [Matroskin] Chat draws the current draft in its composer and shares the keyboard grid.
 int osk_chat_keys(char *t,size_t n,int max,bool appearing,float scale,ImFont *font,bool upper,PadLayout layout) {
     return osk_keys_impl(t,n,max,appearing,scale,font,upper,layout,false);
 }

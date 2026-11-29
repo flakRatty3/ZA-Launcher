@@ -1,3 +1,4 @@
+// \\\\\Matroskin///:
 using System;
 using System.IO;
 using System.IO.Compression;
@@ -79,6 +80,7 @@ public static class GuildLogoImport
         int width, height;
         using (var clean = new MemoryStream(original.Length))
         {
+            // [Matroskin] Validate the container and rebuild a clean stream before invoking the system decoder.
             if (png) PreparePng(original, clean, out width, out height);
             else PrepareJpeg(original, clean, out width, out height);
             clean.Position = 0;
@@ -101,6 +103,7 @@ public static class GuildLogoImport
             pixels[4] = 1;
             pixels[5] = (byte)width;
             pixels[6] = (byte)height;
+            // [Matroskin] The guest and relay use straight RGBA. Swap the Windows byte order and preserve alpha.
             image.CopyPixels(pixels, width * 4, 8);
             for (int p = 8; p < pixels.Length; p += 4)
             {
