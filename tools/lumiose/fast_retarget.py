@@ -6,6 +6,7 @@ unrecognized change returns False so the caller performs a full translation.
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import struct
@@ -59,6 +60,22 @@ def external_branch_target(word, pc, module):
     return target
 
 
+def changed_words(old, new, start, length):
+    """Reject nothing by sampling. Compare whole blocks in C and inspect only differing words."""
+    end = start + length
+    if length < 0 or length % 4 or start < 0 or end > min(len(old), len(new)):
+        raise ValueError('Invalid text range')
+    for block in range(start, end, 4096):
+        stop = min(block + 4096, end)
+        if old[block:stop] == new[block:stop]:
+            continue
+        for off in range(block, stop, 4):
+            a = struct.unpack_from('<I', old, off)[0]
+            b = struct.unpack_from('<I', new, off)[0]
+            if a != b:
+                yield off, a, b
+
+
 def retarget(cache, work):
     """Produce work/generated/{main,sdk} or return False; never edit cache."""
     cache, work = Path(cache), Path(work)
@@ -81,10 +98,7 @@ def retarget(cache, work):
             if (old.image[:start] != new.image[:start] or
                     old.image[start + length:] != new.image[start + length:]): return False
             edits = {}
-            for off in range(start, start + length, 4):
-                a = struct.unpack_from('<I', old.image, off)[0]
-                b = struct.unpack_from('<I', new.image, off)[0]
-                if a == b: continue
+            for off, a, b in changed_words(old.image, new.image, start, length):
                 pc = base + off
                 old_target = external_branch_target(a, pc, old_mod)
                 new_target = external_branch_target(b, pc, new_mod)
@@ -100,6 +114,7 @@ def retarget(cache, work):
             outdir = staging / name
             outdir.mkdir()
             expected = meta['files'][name]
+            labels = re.compile(b'|'.join(map(re.escape, changes[name]))) if changes[name] else None
             actual = {p.name for p in srcdir.glob('*.c')}
             if actual != set(expected): raise ValueError('Cache files changed')
             for filename, wanted in expected.items():
@@ -107,10 +122,12 @@ def retarget(cache, work):
                 data = src.read_bytes()
                 if hashlib.sha256(data).hexdigest() != wanted: raise ValueError('Cache integrity check failed')
                 touched = False
-                for marker, (before, after) in changes[name].items():
-                    at = data.find(marker)
-                    if at < 0: continue
-                    if marker in seen[name] or data.find(marker, at + len(marker)) >= 0:
+                # One scan per file, including duplicate labels. Edit from the end so
+                # the original match offsets remain valid if a replacement changes size.
+                for match in reversed(list(labels.finditer(data)) if labels else []):
+                    marker, at = match.group(), match.start()
+                    before, after = changes[name][marker]
+                    if marker in seen[name]:
                         raise ValueError('Hook label is ambiguous')
                     address = marker[2:-2]
                     nl = b'\r\n' if data[at - 2:at] == b'\r\n' else b'\n'

@@ -4,6 +4,7 @@ This command operates only in --work; it never installs or changes a save.
 The reference is the verified 1.3.9 recomp module used to locate signatures.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -347,12 +348,34 @@ def patch_generated(work, build_id):
         else: os.environ['LUMIOSE_SCRATCH'] = previous
 
 
+def generate_mod(module, output, env, log, cache):
+    """Cache raw generator output. Name, camera and safety passes run on private copies."""
+    from fast_retarget import digest, fingerprint
+    from object_cache import restore_sources, save_sources
+    key = None
+    try:
+        inputs = (fingerprint(), digest(module), digest(module.with_name('main')),
+                  env['LUMIOSE_TEST_ENTRIES_LUMIOSE'], env.get('LUMIOSE_TEST_ENTRIES', ''))
+        key = hashlib.sha256(json.dumps(inputs).encode('utf-8')).hexdigest()
+    except (OSError, ImportError):
+        pass
+    if key and restore_sources(cache, output, key):
+        print('Reused verified Lumiose translation:', output.name, flush=True)
+        return
+    output.mkdir(parents=True, exist_ok=True)
+    run([sys.executable, str(ROOT / 'tools/gen.py'), 'lumiose', str(module), '0x7006200000',
+         str(output), '--simd', 'c'], env, log)
+    if key:
+        save_sources(cache, output, key)
+
+
 def main():
     from platform_paths import WINDOWS, GAME_LIBRARY, MODULE_LIBRARY
     p = argparse.ArgumentParser()
     for arg in ('candidate', 'reference', 'game', 'vanilla', 'exe', 'zig', 'cache', 'work'):
         p.add_argument('--' + arg, type=Path, required=True)
     p.add_argument('--compatibility-profile', type=Path)
+    p.add_argument('--cache-root', type=Path, help='Override the writable translation and object cache location')
     p.add_argument('--recomp-version', type=int)
     p.add_argument('--recomp-only', action='store_true')
     a = p.parse_args()
@@ -379,11 +402,13 @@ def main():
         scope = raid_scope.discover(candidate)
     print('Preparing Lumiose build', candidate.build_id, flush=True)
     shutil.copy2(a.game / 'exefs' / 'main', staged / 'main')
+    cache_base = a.cache_root.resolve() if a.cache_root else a.game.parent / 'lumiose'
     env = os.environ.copy()
     env.update(PYTHONPATH=str(ROOT / 'python-deps') + os.pathsep + os.environ.get('PYTHONPATH', ''), LUMIOSE_SCRATCH=str(a.work),
                LUMIOSE_SOURCE_MODULE=str(staged / 'subsdk9'), LUMIOSE_GAME_ROOT=str(a.game),
                LUMIOSE_ENTRY_FILE=str(a.work / 'entries.json'), LUMIOSE_ZIG_DIR=str(a.zig),
                LUMIOSE_GAME_CACHE=str(a.cache), LUMIOSE_UPDATE_TABLES=json.dumps(tables),
+               LUMIOSE_OBJECT_CACHE=str(cache_base / 'object-cache'),
                LUMIOSE_GAME_ID_FILE=str(a.vanilla) + '.id')
     entries = set()
     profile = module_profile(candidate, a.candidate, reference=a.reference)
@@ -404,11 +429,9 @@ def main():
             module_kind=accepted['module_kind'], native_abi=accepted['module_kind'] == 'native',
             camera_query_count=len(accepted['camera_query_returns']), runtime_profile_format=2)
     bootstrap = a.work / 'generated' / 'bootstrap'
-    bootstrap.mkdir(parents=True)
     py = sys.executable
-    gen = ROOT / 'tools' / 'gen.py'
-    run([py, str(gen), 'lumiose', str(staged / 'subsdk9'), '0x7006200000', str(bootstrap), '--simd', 'c'],
-        env, a.work / 'bootstrap-generation.log')
+    generate_mod(staged / 'subsdk9', bootstrap, env, a.work / 'bootstrap-generation.log',
+                 cache_base / 'module-source' / 'bootstrap')
     env.update(LUMIOSE_GENERATED_DIR=str(bootstrap), LUMIOSE_MODULE_OBJECT_DIR=str(a.work / 'bootstrap-objects'),
                LUMIOSE_LIBRARY_OUTPUT=str(a.work / ('bootstrap.dll' if WINDOWS else 'bootstrap.so')))
     run([py, str(ROOT / 'tools' / 'lumiose' / 'build_module.py')], env, a.work / 'bootstrap-build.log')
@@ -423,24 +446,33 @@ def main():
         hook_entries['lumiose'] = sorted(set(hook_entries['lumiose']) | {scope.active - raid_scope.GUEST_BASE})
         path.write_text(json.dumps(hook_entries, indent=2), encoding='utf-8')
     from fast_retarget import current_cache, retarget, save_cache
-    cache_root = a.game.parent / 'lumiose' / 'generation-cache'
+    cache_root = cache_base / 'generation-cache'
     # Optional existing cache is a read-only input. Retarget validates its
     # fingerprints/hashes; new generated results still save only to cache_root.
     readonly_cache = os.environ.get('LUMIOSE_READONLY_GENERATION_CACHE')
     lookup_root = Path(readonly_cache).resolve() if readonly_cache else cache_root
-    cached = current_cache(lookup_root)
-    if cached and retarget(cached, a.work):
-        env['LUMIOSE_SKIP_GAME_GENERATION'] = '1'
-    else:
-        env.pop('LUMIOSE_SKIP_GAME_GENERATION', None)
-    run([py, str(ROOT / 'tools' / 'lumiose' / 'generate_patched.py')], env,
-        a.work / 'generate_patched.py.log')
-    patch_generated(a.work, candidate.build_id)
     env.update(LUMIOSE_GENERATED_DIR=str(a.work / 'generated' / 'lumiose'),
                LUMIOSE_MODULE_OBJECT_DIR=str(a.work / 'module-objects'),
                LUMIOSE_LIBRARY_OUTPUT=str(a.work / MODULE_LIBRARY),
                LUMIOSE_GAME_OUTPUT=str(a.work / GAME_LIBRARY))
-    run([py, str(ROOT / 'tools/lumiose/build_module.py')], env, a.work / 'build_module.py.log')
+    def translate_game():
+        cached = current_cache(lookup_root)
+        if cached and retarget(cached, a.work):
+            return
+        run([py, str(ROOT / 'tools/lumiose/generate_patched.py')], dict(env, LUMIOSE_GAME_ONLY='1'),
+            a.work / 'generate_patched.py.log')
+
+    # The mod and the game have disjoint output trees after hook discovery.
+    # Keep the Zig cache single-writer by finishing the mod link before the game build.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        game_translation = pool.submit(translate_game)
+        offsets = json.loads((a.work / 'entries.json').read_text())['lumiose']
+        module_env = dict(env, LUMIOSE_TEST_ENTRIES_LUMIOSE=','.join(hex(x) for x in offsets))
+        generate_mod(a.work / 'patched/exefs/subsdk9', a.work / 'generated/lumiose', module_env,
+                     a.work / 'generate-lumiose.log', cache_base / 'module-source' / 'final')
+        patch_generated(a.work, candidate.build_id)
+        run([py, str(ROOT / 'tools/lumiose/build_module.py')], env, a.work / 'build_module.py.log')
+        game_translation.result()
     # [Matroskin] Only the final Windows library needs the guard. Cache the original translation.
     scoped = raid_scope.prepare(a.work, scope) if scope is not None else None
     if WINDOWS:

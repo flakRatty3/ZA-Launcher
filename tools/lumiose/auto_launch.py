@@ -55,7 +55,7 @@ def prepared_mod_transition_allowed(version, state, *, refresh, downloaded,
     return False
 
 
-def launch(config_path, prepare_only=False, *, check_updates=True, windows_recomp=None):
+def launch(config_path, prepare_only=False, *, check_updates=True, windows_recomp=None, cycle=None, bundle=None):
     cfg = json.loads(config_path.read_text(encoding='utf-8'))
     install = Path(cfg['install']).resolve()
     game = install / 'extracted'
@@ -99,7 +99,15 @@ def launch(config_path, prepare_only=False, *, check_updates=True, windows_recom
     sources = []
     if WINDOWS and windows_recomp is not None:
         sources.append('windows_recomp')
-    if card_hash and card_hash != baseline:
+    if bundle:
+        sources.append('bundle')
+    if cycle:
+        from release_cycle import prepared_hash
+        if not cycle.native and prepared_hash(state) != cycle.sha256:
+            if card_hash != cycle.sha256:
+                raise RuntimeError('The selected mod changed before preparation')
+            sources.append('card')
+    elif card_hash and card_hash != baseline:
         sources.append('card')
     if linux_refresh or switch_refresh or game_rebuild or windows_refresh:
         sources.append('refresh')
@@ -109,6 +117,8 @@ def launch(config_path, prepare_only=False, *, check_updates=True, windows_recom
         refresh = source == 'refresh'
         if migrating:
             candidate, current_hash = windows_recomp.path, windows_recomp.sha256
+        elif source == 'bundle':
+            candidate, current_hash = bundle.path, bundle.sha256
         elif downloaded:
             candidate, current_hash = card_module, card_hash
         else:
@@ -153,6 +163,11 @@ def launch(config_path, prepare_only=False, *, check_updates=True, windows_recom
                     any(not isinstance(x, int) or x < 0 for x in version)):
                 raise RuntimeError('The prepared update has an invalid version')
             # auto_prepare and staged/candidate hashes were verified above.
+            original_hash = (state.get('prepared_download_sha256') or current_hash) if refresh else current_hash
+            if cycle:
+                cycle.validate(version, original_hash)
+            if source == 'bundle' and version != list(bundle.version_code.to_bytes(4, 'big')):
+                raise RuntimeError('The bundled mod identified a different version')
             if not prepared_mod_transition_allowed(version, state, refresh=refresh, downloaded=downloaded,
                                                    candidate=candidate, build_id=build_id, current_hash=current_hash, compatibility=compatibility):
                 raise StaleCandidate('The mod on the card is not newer than the active one; the active mod keeps running')
@@ -170,8 +185,12 @@ def launch(config_path, prepare_only=False, *, check_updates=True, windows_recom
                 files += compatibility.files
             if target.exists():
                 if any(digest(src) != digest(target / dst) for src, dst in files):
-                    raise RuntimeError('A different prepared version already exists; update was not activated')
-            else:
+                    if not cycle:
+                        raise RuntimeError('A different prepared version already exists; update was not activated')
+                    import uuid
+                    name += '-' + uuid.uuid4().hex[:12]
+                    target = versions / name
+            if not target.exists():
                 stage = Path(tempfile.mkdtemp(prefix=name + '-', dir=versions))
                 for src, dst in files:
                     shutil.copy2(src, stage / dst)
@@ -180,6 +199,7 @@ def launch(config_path, prepare_only=False, *, check_updates=True, windows_recom
             state = {'download_hash': current_hash if downloaded else baseline, 'build_id': build_id, 'version': version, 'version_dir': name,
                      'compat_revision': PREPARED_COMPAT_REVISION,
                      'active_hashes': {dst: digest(target / dst) for _, dst in files}}
+            state['prepared_download_sha256'] = original_hash
             if migrating or recomp_active:
                 state['windows_recomp'] = True
             # The pointer is the only active-state change, after all three files exist.
@@ -190,6 +210,8 @@ def launch(config_path, prepare_only=False, *, check_updates=True, windows_recom
             print('Lumiose update prepared and applied.', flush=True)
             break
         except (OSError, RuntimeError, ValueError) as exc:
+            if cycle:
+                raise
             if migrating or (recomp_active and downloaded and not isinstance(exc, StaleCandidate)):
                 # [Matroskin] Keep the active version when a candidate fails Windows Recomp preparation.
                 print(f'Windows Recomp preparation did not finish. Keeping the current mod. ({exc})', flush=True)
@@ -235,6 +257,8 @@ def launch(config_path, prepare_only=False, *, check_updates=True, windows_recom
     env.pop('LUMIOSE_UI_TEST_MODEL_ROOT', None)
     env.pop('LUMIOSE_UI_TEST_MODEL_FRAME', None)
     update_compat.bind_active(active, state, env)
+    if cycle:
+        cycle.commit(install, state)
     if not prepare_only:
         try:
             from game_ui_font import prepare as prepare_game_ui_font

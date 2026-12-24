@@ -100,6 +100,8 @@ class EntryTests(unittest.TestCase):
                 (game / entry.GAME_LIBRARY).touch()
                 stamp = game / (entry.GAME_LIBRARY + '.id')
                 stamp.write_text('ba766390fd58cbba-B1F12FD919EAE86A', encoding='ascii')
+                (game / 'exefs/sdk').touch()
+                (game / 'romfs.bin').touch()
                 config = mod / 'config.json'
                 config.write_text(json.dumps({'server': '127.0.0.1:1'}), encoding='utf-8')
                 state = mod / 'update-state.json'
@@ -113,6 +115,7 @@ class EntryTests(unittest.TestCase):
                     if command[1] == entry.GAME_LIBRARY_QUERY:
                         return entry.subprocess.CompletedProcess(command, 0, stdout=(expected + '\n').encode())
                     self.assertEqual(kwargs['env']['LUMIOSE_FIRST_SETUP'], '1')
+                    self.assertEqual(kwargs['env']['LARECOMP_LAUNCHER_SETUP'], '')
                     setups.append(command)
                     stamp.write_text(expected, encoding='ascii')
                     (root / kwargs['env']['LUMIOSE_SETUP_DONE']).touch()

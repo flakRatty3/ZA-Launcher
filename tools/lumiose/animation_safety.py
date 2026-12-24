@@ -75,7 +75,10 @@ def prepare(work, generated):
         return guard_routine(offset, match[0])
 
     for path in (base / 'main').glob('main_[0-9]*.c'):
-        source = path.read_text(encoding='utf-8')
+        data = path.read_bytes()
+        if b'void f_700188' not in data:
+            continue
+        source = data.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
         updated, count = FUNCTION.subn(replace, source)
         if count:
             replacements[path] = updated

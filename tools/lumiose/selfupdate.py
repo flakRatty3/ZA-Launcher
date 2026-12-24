@@ -4,11 +4,10 @@ Every start (launcher_app.main calls run(); the boot shim has already counted th
   1. boot.finish_journal() undoes an interrupted launcher apply (run() also does this first);
   2. release.json + release.json.sig: RSA-2048 / PKCS#1 v1.5 / SHA-256 over the exact bytes; channel bound; seq floor;
   3. channel (lumiose/channel.txt): live (default), beta, test, off. test and off fetch nothing and keep the mod and relay;
-  4. launcher files (tools/lumiose/<name>.py, never the boot shim or a stdlib name) that differ: staged, byte- and
-     compile-checked, applied with a journal, the Python layer restarts once. A failed stage stops here (no mod);
-  5. the mod (subsdk9) to the card only when the release is newer than the card's prepared mod;
-  6. the map pack over HTTPS: romfs.manifest removed before any file changes, written last;
-  7. launcher.json and the relay address, from the verified release or the last verified state.
+  4. launcher_app selects coordinated=True. release_cycle stages all parts before one journaled apply.
+     A restart uses the pinned signed bytes. The pre-cycle protocol remains available for existing pending updates
+     and callers without an activation callback. Format 2 requires the coordinated path.
+  5. auto_launch confirms the prepared code and profile before committing the release and launcher.json.
 
 Outcomes: a fault (signature, manifest, a bad launcher file, an apply that was undone, an unexpected error) counts against a
 waiting launcher update. An error (site unreachable, a download, a skipped stage) is neutral: the update is kept, not proven.
@@ -48,6 +47,17 @@ DIGEST_INFO_SHA256 = bytes.fromhex('3031300d060960864801650304020105000420')
 MIN_SEQ = 1
 BUILD_LAUNCHER_REV = 1
 GAME_EXE = 'lasrecomp.exe'
+WINDOWS_RUNTIME = {'lasrecomp.exe': 128 << 20, 'build/lasrecomp.dll.a': 16 << 20}
+RUNTIME_SUPPORT = ('runtime/cpu.h', 'runtime/simd.h', 'runtime/simd_fp.h', 'runtime/gamelib.h',
+                   'tools/gamelib_entry.c', 'tools/lumiose_test_entry.c', 'runtime/hle/hle_symbols.txt',
+                   'gamelib-src/cpu.h', 'gamelib-src/simd.h', 'gamelib-src/simd_fp.h',
+                   'gamelib-src/gamelib.h', 'gamelib-src/gamelib_entry.c', 'gamelib-src/hle_symbols.txt',
+                   'tools/gen.py', 'tools/lifter.py', 'tools/nso.py', 'lasgen/lasgen.exe', 'SDL3.dll')
+
+
+def support_fingerprint(read):
+    """A runtime-only delivery requires the compatible support files from the full Windows ZIP."""
+    return hashlib.sha256(b''.join(hashlib.sha256(read(p)).digest() for p in RUNTIME_SUPPORT)).hexdigest()
 
 MANIFEST_MAX = 1 << 20
 MOD_SIZE_MAX = 16 << 20
@@ -99,6 +109,7 @@ class Result:
     errors: list = field(default_factory=list)   # the rest: mod, pack, a skipped game-running stage (logged, not blocking)
     messages: list = field(default_factory=list)
     windows_recomp: WindowsRecompOffer | None = None
+    cycle: object | None = None
 
     @property
     def verified(self) -> bool:
@@ -389,8 +400,22 @@ def parse_manifest(data: bytes, *, channel: str = CHANNEL, allow_http: bool = Fa
         m = json.loads(data.decode('utf-8'))
     except (UnicodeDecodeError, ValueError) as exc:
         raise UpdateError('release manifest is not JSON') from exc
-    if not isinstance(m, dict) or m.get('lumiose_release') != 1:
+    if (not isinstance(m, dict) or type(m.get('lumiose_release')) is not int
+            or m['lumiose_release'] not in (1, 2)):
         raise UpdateError('unsupported release manifest format')
+    if m['lumiose_release'] == 2:
+        runtime = m.get('windows_runtime')
+        if not isinstance(runtime, dict) or set(runtime) != set(WINDOWS_RUNTIME) | {'support_sha256'}:
+            raise UpdateError('Windows runtime file set is invalid')
+        _hex64(runtime['support_sha256'], 'Windows support')
+        for name, limit in WINDOWS_RUNTIME.items():
+            f = runtime[name]
+            if not isinstance(f, dict) or set(f) != {'size', 'sha256'}:
+                raise UpdateError('Windows runtime entry is invalid')
+            _hex64(f['sha256'], name)
+            _int(f['size'], name, 1, limit)
+    elif 'windows_runtime' in m:
+        raise UpdateError('Windows runtime requires release format 2')
     if m.get('channel') != channel:
         raise UpdateError('release manifest is for another channel')
     if not isinstance(m.get('version'), str) or not VERSION_RE.fullmatch(m['version']):
@@ -557,7 +582,8 @@ def mark_healthy(root: Path) -> None:
     boot.mark_healthy(root)
 
 
-def _apply_launcher(root: Path, seq: int, staged: dict, deletes: list, *, pending_record=None, fail_after=None) -> list:
+def _apply_launcher(root: Path, seq: int, staged: dict, deletes: list, *, pending_record=None, fail_after=None,
+                    snapshots=(), pack_marker=None) -> list:
     """Order: journal (every old file copied to old/ first) -> replace the files -> pending.json -> remove the journal.
 
     A crash before the last step leaves the journal, so the next start restores the old set and removes any pending record.
@@ -566,7 +592,8 @@ def _apply_launcher(root: Path, seq: int, staged: dict, deletes: list, *, pendin
     shutil.rmtree(work / 'old', ignore_errors=True)
     old = work / 'old'  # the `.old` set: previous files, kept until the update is HEALTHY
     entries = []
-    for rel in list(staged) + deletes:
+    for rel in dict.fromkeys([*staged, *deletes, *snapshots]):
+        _safe_rel(rel)
         dest = root / rel
         _check_dest(dest, root)
         existed = dest.exists()
@@ -575,6 +602,8 @@ def _apply_launcher(root: Path, seq: int, staged: dict, deletes: list, *, pendin
             shutil.copy2(dest, old / rel)
         entries.append({'path': rel, 'existed': existed})
     _write_json(work / 'journal.json', {'version': 1, 'seq': seq, 'entries': entries})
+    if pack_marker is not None:
+        (root / pack_marker).unlink(missing_ok=True)
     done = 0
     for rel in staged:
         dest = root / rel
@@ -622,7 +651,7 @@ def _write_launcher_json(root: Path, state: dict) -> None:
 
 
 def run(root, *, base: str | None = None, channel: str | None = None, n: str = PUBLIC_KEY_N, e: int = PUBLIC_KEY_E,
-        log=print, timeout: float = 20, may_restart: bool = True) -> Result:
+        log=print, timeout: float = 20, may_restart: bool = True, coordinated: bool = False) -> Result:
     """Never raises: every failure is returned in the Result (fault or errors)."""
     root = Path(root)
     res = Result()
@@ -637,7 +666,7 @@ def run(root, *, base: str | None = None, channel: str | None = None, n: str = P
         log(res.fault)
         return res
     try:
-        return _run(root, res, base, channel, n, e, log, timeout, may_restart)
+        return _run(root, res, base, channel, n, e, log, timeout, may_restart, coordinated)
     except OSError as exc:  # a locked or unwritable file: neutral, the update is kept and tried again on the next start
         res.errors.append('local file: %s' % exc)
         log('The update check could not use a local file (%s); starting with the installed files.' % exc)
@@ -669,7 +698,7 @@ def _stage_windows_recomp(root, release, obj_base, timeout, log):
     return WindowsRecompOffer(candidate, version, mod['sha256'])
 
 
-def _run(root: Path, res: Result, base, channel, n, e, log, timeout, may_restart) -> Result:
+def _run(root: Path, res: Result, base, channel, n, e, log, timeout, may_restart, coordinated=False) -> Result:
     state = _state(root)
     prev_channel = state.get('channel')
     res.version = str(state.get('version', '') or '')
@@ -677,6 +706,10 @@ def _run(root: Path, res: Result, base, channel, n, e, log, timeout, may_restart
     res.server = str(state.get('server', '') or '')
     ch = channel or read_channel(root, log)
     res.channel = ch
+    record = boot.pending(root)
+    pinned = record is not None and 'cycle_sha256' in record
+    if pinned and (not coordinated or record.get('channel') != ch):
+        raise UpdateError('Update channel changed during a pending release')
     state['channel'] = ch
     _save_state(root, state)  # the channel in use, kept for an unreadable channel file on a later start
     if ch in ('off', 'test'):
@@ -689,21 +722,36 @@ def _run(root: Path, res: Result, base, channel, n, e, log, timeout, may_restart
     if not _url_ok(base, allow_http):
         raise UpdateError('release base address is not allowed')
     prefix = (base if base.endswith('/') else base + '/') + ch + '/'
-    try:
-        deadline = time.monotonic() + 30
-        manifest_bytes = _fetch_bounded(prefix + MANIFEST_NAME, MANIFEST_MAX, timeout, deadline)
-        signature = _fetch_bounded(prefix + SIGNATURE_NAME, SIG_LEN, timeout, deadline)
-    except (OSError, HTTPException) as exc:
-        res.errors.append('release site unreachable (%s)' % type(exc).__name__)
-        log('Update check skipped (release site unreachable: %s). Starting with the installed files.' % type(exc).__name__)
-        _write_launcher_json(root, state)
-        return res
+    if pinned:
+        try:
+            with (_work(root) / MANIFEST_NAME).open('rb') as f:
+                manifest_bytes = f.read(MANIFEST_MAX + 1)
+            with (_work(root) / SIGNATURE_NAME).open('rb') as f:
+                signature = f.read(SIG_LEN + 1)
+        except OSError as exc:
+            raise UpdateError('Missing pending release files') from exc
+        if hashlib.sha256(manifest_bytes).hexdigest() != record['cycle_sha256']:
+            raise UpdateError('Pending release changed during restart')
+    else:
+        try:
+            deadline = time.monotonic() + 30
+            manifest_bytes = _fetch_bounded(prefix + MANIFEST_NAME, MANIFEST_MAX, timeout, deadline)
+            signature = _fetch_bounded(prefix + SIGNATURE_NAME, SIG_LEN, timeout, deadline)
+        except (OSError, HTTPException) as exc:
+            res.errors.append('release site unreachable (%s)' % type(exc).__name__)
+            log('Update check skipped (release site unreachable: %s). Starting with the installed files.' % type(exc).__name__)
+            _write_launcher_json(root, state)
+            return res
     if not verify_signature(manifest_bytes, signature, n, e):
         res.fault = 'release signature did not verify'
         log(res.fault + '; the release is ignored.')
         return res
     try:
         m = parse_manifest(manifest_bytes, channel=ch, allow_http=allow_http)
+        if m['lumiose_release'] == 2 and (not coordinated or (record is not None and not pinned)):
+            raise UpdateError('Windows runtime requires a coordinated install')
+        if coordinated and record is not None and record.get('seq') != m['seq']:
+            raise UpdateError('A pending launcher cannot join another release')
     except UpdateError as exc:
         res.fault = 'release manifest refused: %s' % exc
         log(res.fault)
@@ -714,11 +762,18 @@ def _run(root: Path, res: Result, base, channel, n, e, log, timeout, may_restart
     # the installed seq also floors this channel while the channel has not changed (installs from before per-channel floors)
     installed = _as_int(state.get('applied_seq'), 0) if prev_channel in (None, ch) else 0
     floor = max(MIN_SEQ, _as_int(floors.get(ch), 0), installed)
+    if pinned and (seq != record['seq'] or seq < floor):
+        raise UpdateError('Pending release is outside the allowed sequence')
     if seq < floor:
         res.errors.append('older release refused')
         log('An older release (seq %d) was refused; the seq floor for %s is %d.' % (seq, ch, floor))
         _write_launcher_json(root, state)
         return res
+    # A pre-upgrade pending record belongs to the old boot protocol. Finish that
+    # one with its existing rollback set before accepting any new transaction.
+    if coordinated and (record is None or pinned):
+        from release_cycle import stage
+        return stage(root, state, res, m, manifest_bytes, signature, timeout, log, may_restart, pinned)
     res.online, res.seq, res.version, res.version_code = True, seq, m['version'], m['version_code']
     res.notes = m['_notes']
     res.server = m.get('server') or res.server   # a verified release's address is used even when a stage errors

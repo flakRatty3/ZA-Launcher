@@ -24,7 +24,13 @@ for name, src in [('main', original / 'main'), ('sdk', original / 'sdk'), ('subs
     off, length = nso.text
     replacement = image[off:off + length]
     before = bytes(nso.image[off:off + length])
-    changed = sum(a != b for a, b in zip(before, replacement))
+    # Almost all of the text is identical. Compare whole blocks before counting
+    # individual changed bytes for the diagnostic.
+    changed = 0
+    for pos in range(0, len(before), 4096):
+        a, b = before[pos:pos + 4096], replacement[pos:pos + 4096]
+        if a != b:
+            changed += sum(x != y for x, y in zip(a, b))
     header = bytearray(raw[:0x100])
     flags = struct.unpack_from('<I', header, 0xc)[0]
     segments = []

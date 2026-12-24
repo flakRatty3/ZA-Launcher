@@ -111,6 +111,33 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(json.loads(self.state.read_text()), self.initial)
             self.assertEqual((self.mod / (launcher.GAME_LIBRARY + '.id')).read_text(), 'game-id')
 
+    def test_combined_update_prepares_once_and_rejects_wrong_version_before_activation(self):
+        from release_cycle import Cycle
+        self.download.write_bytes(b'new download')
+        release = dict(seq=7, channel='live', version='1.6.1', launcher=dict(rev=3))
+        cycle = Cycle(0x01030a00, launcher.digest(self.download), False, release, True)
+        version = [1, 3, 10, 1]
+        def prepare(cmd, **kwargs):
+            work = Path(cmd[cmd.index('--work') + 1])
+            staged = work / 'input/exefs/subsdk9'
+            staged.parent.mkdir(parents=True)
+            staged.write_bytes(self.download.read_bytes())
+            (work / launcher.MODULE_LIBRARY).write_bytes(b'new module')
+            (work / launcher.GAME_LIBRARY).write_bytes(b'new game code')
+            (work / 'prepared.json').write_text(json.dumps({'build_id': 'b' * 40, 'version': version}))
+            return launcher.subprocess.CompletedProcess(cmd, 0)
+        with patch.object(launcher.subprocess, 'run', side_effect=prepare) as run:
+            with self.assertRaisesRegex(RuntimeError, 'selected release'):
+                launcher.launch(self.config, cycle=cycle, prepare_only=True)
+            self.assertEqual(json.loads(self.state.read_text()), self.initial)
+            self.assertFalse((self.mod / 'launcher-state.json').exists())
+            run.reset_mock()
+            version[-1] = 0
+            launcher.launch(self.config, cycle=cycle, prepare_only=True)
+            launcher.launch(self.config, cycle=cycle, prepare_only=True)
+            run.assert_called_once()
+            self.assertEqual(json.loads((self.mod / 'launcher-state.json').read_text())['applied_seq'], 7)
+
     def test_success_activates_complete_matching_set(self):
         self.download.write_bytes(b'new download')
         def prepare(cmd, **kwargs):

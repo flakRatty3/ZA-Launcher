@@ -8,6 +8,7 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / 'tools'))
 from nso import Nso
+from fast_retarget import changed_words
 
 
 def direct_branch_target(word, pc):
@@ -71,15 +72,10 @@ mod_base = modules[2][1]
 mod_start, mod_size = mod.text
 for name, base, old, new in modules:
     start, size = old.text
-    for off in range(start, start + size - 3, 4):
-        before = old.image[off:off + 4]
-        after = new.image[off:off + 4]
-        if before == after:
-            continue
+    for off, before, word in changed_words(old.image, new.image, start, size - size % 4):
         if name == 'lumiose' and 0x3000 <= off < 0x9000:
             # Hooks write small callable trampolines into this originally empty code area.
             entries[name].add(off)
-        word = struct.unpack('<I', after)[0]
         # A hook's trampoline returns to the instruction immediately after the patched site.
         if name != 'lumiose':
             entries[name].add(off + 4)
@@ -91,7 +87,7 @@ for name, base, old, new in modules:
                 mod_base + mod_start <= target < mod_base + mod_start + mod_size):
             # [Matroskin] Inline hooks replay a displaced conditional branch from a mod trampoline.
             # Register the taken edge as well as the fallthrough in the host dispatch table.
-            original = direct_branch_target(struct.unpack('<I', before)[0], pc)
+            original = direct_branch_target(before, pc)
             if original is not None and base + start <= original < base + start + size:
                 entries[name].add(original - base)
         for target_name, target_base, target_old, _ in modules:

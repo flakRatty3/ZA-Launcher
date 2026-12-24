@@ -160,11 +160,16 @@ def main():
 
     # 1. Release and launcher updates, signed and checked. The boot shim has already counted this start.
     try:
-        release = selfupdate.run(ROOT, channel=channel, log=log_event, may_restart=not restarted)
+        release = selfupdate.run(ROOT, channel=channel, log=log_event, may_restart=not restarted, coordinated=True)
     except Exception as exc:  # run() does not raise; this is only a guard
         release = selfupdate.Result(channel=channel, fault='update check failed unexpectedly: %s: %s' % (type(exc).__name__, exc))
     if release.restart:
         return RESTART
+    if (ROOT / selfupdate.WORK_REL / 'journal.json').exists():
+        raise boot.PlayerError('A release is still being restored. Close other programs and restart Lumiose Online.')
+    pending = boot.pending(ROOT)
+    if pending and 'cycle_sha256' in pending and not release.cycle:
+        raise boot.LauncherFault(release.fault or 'The pending release could not be verified.')
     if release.fault:
         log_event(release.fault)
         if boot.has_pending(ROOT):
@@ -182,6 +187,9 @@ def main():
         revision_changed = current_revision != GAME_CODE_REVISION
         expected = expected_game_library_id()
         game_code_changed = expected is not None and not game_library_matches(expected)
+        if (WINDOWS and release.cycle and release.cycle.changed and 'windows_runtime' in release.cycle.release
+                and not first_setup and expected is None):
+            raise boot.LauncherFault('The updated Windows runtime cannot identify the game library.')
         if revision_changed or game_code_changed:
             (ROOT / 'textures/prompts/.made').unlink(missing_ok=True)
         if first_setup or revision_changed or game_code_changed:
@@ -192,6 +200,14 @@ def main():
             env['LARECOMP_DATA_ROOT'] = str(ROOT)
             env['LUMIOSE_FIRST_SETUP'] = '1'
             env['LARECOMP_NO_UPDATE_CHECK'] = '1'
+            game = ROOT / 'extracted'
+            if (game_code_changed and expected and (game / 'exefs/sdk').is_file() and
+                    ((game / 'romfs.bin').is_file() or (game / 'romfs').is_dir())):
+                # Empty source is the runtime's existing-files rebuild path. It
+                # skips the import and leaves cancellation/progress in the native UI.
+                check_game_version()
+                env['LARECOMP_LAUNCHER_SETUP'] = ''
+                log_event('Starting the required game-library rebuild with the installed game files')
             for key in ('LUMIOSE_TEST_MODULE', 'LUMIOSE_TEST_LIBRARY', 'LARECOMP_GAME_LIB',
                         'LARECOMP_NO_LAUNCHER', 'LUMIOSE_TEST_OFFLINE_CAPTURE'):
                 env.pop(key, None)
@@ -223,11 +239,13 @@ def main():
             desktop_notice('Lumiose Online', 'Preparing the online mod. This may take several minutes.')
             boot.set_phase(ROOT, 'prepare')
             result = subprocess.run(cmd, cwd=ROOT)
-            if result.returncode and recomp is not None and not state.exists():
+            if result.returncode and recomp is not None and not state.exists() and not release.cycle:
                 log_event('Windows Recomp preparation did not finish. Trying the bundled mod.')
                 print('Windows Recomp preparation did not finish. Trying the bundled mod.', flush=True)
                 result = subprocess.run(setup_cmd, cwd=ROOT)
             if result.returncode:
+                if release.cycle:
+                    raise boot.LauncherFault('The combined release failed its initial preparation.')
                 raise boot.PreparationError('Lumiose preparation did not finish; see the message above.')
             log_event('Lumiose preparation completed')
         if not config.is_file():
@@ -247,12 +265,24 @@ def main():
     boot.set_phase(ROOT, 'prepare')
     try:
         launch_options = dict(prepare_only=prepare_only, check_updates=check_updates)
+        if release.cycle:
+            launch_options['cycle'] = release.cycle
+            if release.cycle.changed:
+                launch_options['check_updates'] = False
+        elif (WINDOWS and not first_setup and channel == 'live' and not pending and
+              not release.fault and any(e.startswith('release site unreachable') for e in release.errors)):
+            from release_cycle import packaged_upgrade
+            bundle = packaged_upgrade(ROOT)
+            if bundle:
+                launch_options['bundle'] = bundle
         if not first_setup and release.windows_recomp is not None:
             launch_options['windows_recomp'] = release.windows_recomp
         launch(config, **launch_options)
     except boot.PlayerError:
         raise
     except Exception as exc:
+        if release.cycle and release.cycle.changed:
+            raise boot.LauncherFault('The combined release could not start: %s' % exc) from exc
         raise boot.PreparationError('Lumiose could not be prepared or started: %s' % exc) from exc
     log_event('Lumiose preparation completed; launcher started')
     if current_revision != GAME_CODE_REVISION:

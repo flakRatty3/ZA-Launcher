@@ -128,12 +128,15 @@ def prepare(work, scope):
     generated = work / 'generated'
     scoped = work / 'raid-scoped'
     alternatives = b'|'.join(f'{target:x}'.encode() for target in routes)
+    possible = re.compile(rb'c->pc = 0x(?:' + alternatives + rb')ull;')
     branch = re.compile(rb'(?m)^([ \t]*)c->pc = 0x(' + alternatives +
                         rb')ull; (.*?)__attribute__\(\(musttail\)\) return rt_dispatch\(c\);(?=\r?$)')
     seen = set()
     replacements = {}
     for path in (generated / 'main').glob('main_[0-9]*.c'):
         source = path.read_bytes()
+        if not possible.search(source):
+            continue
 
         def replace(match):
             indent, address, spill = match.groups()

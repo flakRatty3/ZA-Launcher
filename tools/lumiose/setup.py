@@ -80,7 +80,12 @@ def main():
     versions = mod / 'versions'
     versions.mkdir(exist_ok=True)
     dest = versions / version_dir
-    if dest.exists(): raise RuntimeError('A version folder already exists; it was left unchanged')
+    if dest.exists():
+        # A prior crash or rollback may have left a complete but unreferenced directory.
+        # Keep it intact and publish this preparation to a different immutable slot.
+        import uuid
+        version_dir += '-' + uuid.uuid4().hex[:12]
+        dest = versions / version_dir
     staged = Path(tempfile.mkdtemp(prefix='initial-version-', dir=versions))
     for src, name in files:
         shutil.copy2(src, staged / name)
@@ -94,6 +99,7 @@ def main():
               'zig': str(zig), 'cache': str(game / '.gamebuild'), 'server': args.server}
     state = {'build_id': result['build_id'], 'version': result['version'], 'version_dir': version_dir,
              'compat_revision': PREPARED_COMPAT_REVISION, 'download_hash': seen, 'active_hashes': {name: sha(dest / name) for _, name in files}}
+    state['prepared_download_sha256'] = info['download_sha256']
     if args.recomp_release:
         state['windows_recomp'] = True
     (mod / 'config.json').write_text(json.dumps(config, indent=2) + '\n')
