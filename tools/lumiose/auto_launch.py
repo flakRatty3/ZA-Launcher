@@ -257,6 +257,11 @@ def launch(config_path, prepare_only=False, *, check_updates=True, windows_recom
     env.pop('LUMIOSE_UI_TEST_MODEL_ROOT', None)
     env.pop('LUMIOSE_UI_TEST_MODEL_FRAME', None)
     update_compat.bind_active(active, state, env)
+    env.pop('LUMIOSE_GYM_LEAGUE',None)
+    if cfg.get('gym_league') is True:
+        from league_assets import prepare as prepare_league
+        prepare_league(install,game)
+        env['LUMIOSE_GYM_LEAGUE']='1'
     if cycle:
         cycle.commit(install, state)
     if not prepare_only:

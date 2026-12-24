@@ -1,3 +1,4 @@
+#include "../league.hpp"
 // Start screen, shown before the game boots (user 2026-10-08, styled after Dusklight's launcher): PLAY (with
 // ‹ Vanilla / seed › picker), SETTINGS, QUIT, game-files status at the lower left. Nothing of the game ships with
 // LAS Recomp: on first launch the user picks the folder with their own game files (v1.0.0), we check the main
@@ -3468,6 +3469,10 @@ extern "C" void launcher_run(const char *root) {
         }
     }
     // play: hand the window to the game
+    party_load();
+    league::base=0;
+    for (const auto &mon:g_party)
+        if (!mon.egg && mon.level>league::base && mon.level<=100) league::base=mon.level;
     settings_save();
     xbox_layout_before_play();
 #ifdef __APPLE__

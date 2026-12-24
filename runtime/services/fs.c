@@ -23,6 +23,7 @@
 #include "../romfs_build.h"
 #include "../input_bind.h"
 #include "../xbox_attack_layout.h"
+#include "../league.h"
 
 #ifndef O_BINARY
 #define O_BINARY 0
@@ -256,7 +257,7 @@ static void rom_dir_path(const uint8_t *dmeta, uint32_t dsize, uint32_t dir, cha
 // Pokémon Z-A keeps its files in packs (arc/data.trpfs) listed by arc/data.trpfd, and reads a file from the RomFS
 // only when the list doesn't have it: so the game's data.trpfd is served without the layered files' entries
 // (trpfd_unlist). A mod's own data.trpfd is never used (it's made for the mod's game version).
-static char layer_root[17][1100];  // seed + optional Xbox presentation + 15 user mods
+static char layer_root[18][1100];  // League, seed, Xbox presentation and 15 user mods
 static int nlayers = -1;
 static bool trinity;  // the RomFS has arc/data.trpfd
 static uint8_t *xbox_arc;
@@ -328,6 +329,22 @@ static int mod_cmp(const void *a, const void *b) {
 static void layer_init(void) {
     if (nlayers >= 0) return;
     nlayers = 0;
+    struct stat league_stat;
+    const char *league_enabled=getenv("LUMIOSE_GYM_LEAGUE");
+    if (league_enabled && !strcmp(league_enabled,"1") && trinity &&
+        !stat(LEAGUE_ROOT,&league_stat) && S_ISDIR(league_stat.st_mode)) {
+        for (int i=0;i<rom_nfiles;i++) {
+            const RomFile *file=&rom_files[i];
+            if (strcmp(file->path,"arc/data.trpfd") || file->size>(32u<<20)) continue;
+            uint8_t *index=malloc(file->size);
+            bool ready=index && base_pread(index,file->size,file->off)==(ssize_t)file->size
+                       && league_prepare(index,file->size);
+            free(index);
+            if (ready) strlcpy(layer_root[nlayers++],LEAGUE_ROOT,sizeof *layer_root);
+            LOG("[league] integrated assets %s\n",ready?"ready":"unavailable");
+            break;
+        }
+    }
     settings_load();
     if (xbox_layer_prepare()) strlcpy(layer_root[nlayers++], XBOX_ATTACK_ROOT, sizeof *layer_root);
     const char *seed = rando_seed_dir();
@@ -521,7 +538,9 @@ static void add_new_files(const uint64_t *h, const uint8_t *dmeta, uint64_t dsz,
         memcpy(hcopy + 4 * bucket, &entry, 4);
         o += 0x20 + ((nl + 3) & ~3u);
         if (ov_n == ov_cap) { ov_cap = ov_cap ? ov_cap * 2 : 256; ov = realloc(ov, sizeof *ov * ov_cap); }
-        ov[ov_n++] = (Overlay){data_at, size, strdup(nf[i].host), false, NULL};
+        const uint8_t *team=!strncmp(nf[i].host,LEAGUE_ROOT "/",sizeof(LEAGUE_ROOT))
+            ? league_team(nf[i].rel,size) : NULL;
+        ov[ov_n++] = (Overlay){data_at, size, strdup(nf[i].host), false, team};
         rom_files[rom_nfiles++] = (RomFile){data_at, size, strdup(nf[i].rel), entry};
         data_at = (data_at + size + 0xF) & ~0xFull;
         added++;
