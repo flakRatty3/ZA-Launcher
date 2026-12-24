@@ -1,5 +1,21 @@
 # Lumiose Online coordinated updates
 
+## Working on the experimental branch
+
+The branch starts at [v0.1.38.6](https://github.com/flakRatty3/ZA-Launcher/commit/e773694c7178b28444def35b20ca20518edc1d22). See [the test results](UPDATE_BENCHMARKS.md) for timings and remaining checks. Keep experimental tests on a disposable install with a test release feed.
+
+1. [Fork ZA-Launcher](https://github.com/flakRatty3/ZA-Launcher/fork) and clone your fork. From its root, run the commands below. The fetch also works if the fork only copied the default branch.
+2. Make your changes on the new topic branch and run the local regression tests. Use Python 3.12 with lz4, capstone and unicorn available.
+3. Commit your changes, push with `git push -u origin my-update-change`, and open a pull request against `flakRatty3/ZA-Launcher` with **experimental/unified-update-build-cache** as the base. Include the test results, prepared-unit counts, and whether the test used a cold or warm cache.
+
+```powershell
+git fetch https://github.com/flakRatty3/ZA-Launcher.git refs/heads/experimental/unified-update-build-cache
+git switch -c my-update-change FETCH_HEAD
+python -B -m unittest discover -s tools/lumiose -p 'test_*.py'
+```
+
+Start with `tools/lumiose/release_cycle.py` for download and rollback behavior, `auto_launch.py` for activation, and `object_cache.py` and `build_patched_game.py` for recompilation. The release tests run locally without production credentials. Before rollout, verify that the release endpoint serves the signed manifest and objects. The live manifest returned HTTP 404 during development.
+
 ## What the player experiences
 
 A supported release arrives in one launch. The launcher checks one signed release, downloads the changed files, verifies them, and automatically restarts its Python process at most once on the successful path. The selected mod goes through one preparation attempt, including both the snapshot pass and the final isolated startup. An unchanged active version skips preparation. The game can still require a one-time base library build if the native runtime changes its game library ID.
@@ -17,7 +33,7 @@ The existing stable entry.py and boot.py stay in place. Old clients reject forma
 
 ### Publisher procedure
 
-1. Apply the launcher patch to ZA-Launcher and the publisher patch to the separate operations tree that contains tools/update/publish_release.py and verify_release.py. The public mod checkout alone does not include the operations scripts.
+1. This branch already includes the launcher changes. Maintainers with the separate operations tree can apply [the publisher patch](windows-runtime-publisher.patch) there. Use `git apply --check` from the directory containing `tools/update` before applying it. The public mod checkout alone does not include the operations scripts.
 2. Build or select the exact Windows base ZIP for the target runtime. Confirm it carries the expected native launcher version, both identical import libraries, and approved dependencies. A changed launcher_app.py version string cannot upgrade a binary. Keep the reference module unchanged.
 3. Choose a new sequence, a nondecreasing launcher revision and the actual four-byte mod version. A changed mod needs a higher version for the production publisher. The player-facing version is independent of this integer. Use the same reviewed mod bytes for the relay, release object and bundled fallback. For future fallback builds, update PACKAGED in release_cycle.py and the existing package_release.py approval table after verifying the actual build and version.
 4. Run the existing dry publisher with the launcher source, base ZIP, mod, ELF, pack, Eden base, previous release and throwaway test key. Add --include-windows-runtime only for format 2. The publisher reads the executable and import library from the final audited full ZIP. It writes their objects before signing. The flag must be identical in dry and production runs. The default remains format 1.

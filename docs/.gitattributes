@@ -1,0 +1,2 @@
+# Preserve the exact patch bytes for the separate Windows operations tree.
+windows-runtime-publisher.patch -text -whitespace

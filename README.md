@@ -1,5 +1,10 @@
 # Lumiose Online — ZA Launcher (Windows)
 
+> **Experimental branch · unified updates and faster rebuilds**
+>
+> Start with the [developer guide](docs/COORDINATED_UPDATES.md) and [Windows test results](docs/UPDATE_BENCHMARKS.md).
+> Submit changes against `experimental/unified-update-build-cache`. The release link below still points to the stable build.
+
 The PC launcher for **Lumiose Online**, the fan-made multiplayer mod for Pokémon Legends: Z-A, running on ZA Recomp.
 
 ## Download

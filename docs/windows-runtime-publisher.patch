@@ -1,0 +1,84 @@
+diff --git a/tools/update/publish_release.py b/tools/update/publish_release.py
+--- a/tools/update/publish_release.py
++++ b/tools/update/publish_release.py
+@@ -363,6 +363,28 @@
+     return mod
+ 
+ 
++def runtime_from_zip(tree, full_path, out):
++    """Build the optional format 2 Windows runtime from the exact audited full ZIP."""
++    client = load_client(tree)
++    with zipfile.ZipFile(full_path) as archive:
++        def read(rel):
++            return archive.read(LAUNCHER_PREFIX + rel)
++        try:
++            runtime = {'support_sha256': client.support_fingerprint(read)}
++            for name, limit in client.WINDOWS_RUNTIME.items():
++                data = read(name)
++                if not 1 <= len(data) <= limit:
++                    raise GateFail('Invalid Windows runtime size for ' + name)
++                if name == 'lasrecomp.exe' and (not data.startswith(b'MZ') or b'--lumiose-game-library-id\0' not in data):
++                    raise GateFail('The runtime must support the game library ID query')
++                if name == 'build/lasrecomp.dll.a' and data != read('lasrecomp.dll.a'):
++                    raise GateFail('The two Windows import libraries differ')
++                runtime[name] = dict(sha256=put_object(out, data), size=len(data))
++        except KeyError as exc:
++            raise GateFail('Incomplete Windows runtime ZIP: %s' % exc) from exc
++    return runtime
++
++
+ def gate_client(tree, body, sig, n, e, live):
+     S = load_client(tree)
+     if not S.verify_signature(body, sig, '%x' % n, e):
+@@ -491,6 +513,8 @@
+     ap.add_argument('--pack', required=True, help='the map pack folder (romfs paths)')
+     ap.add_argument('--launcher-src', required=True, help='the final launcher repo root (contains tools/lumiose)')
+     ap.add_argument('--launcher-base', required=True, help='the published full launcher zip (base for the audit and the full zip)')
++    ap.add_argument('--include-windows-runtime', action='store_true',
++                    help='Format 2 only. Include the executable and import library from the audited full ZIP.')
+     ap.add_argument('--launcher-rev', type=int, required=True)
+     ap.add_argument('--eden-base', required=True, help='previous Eden zip (base for the new Eden zip)')
+     ap.add_argument('--previous-release', default='', help='the release.json now published on the channel (live: required)')
+@@ -671,6 +695,9 @@
+                      'files': [{'path': rel, 'sha256': sha(data), 'size': len(data)} for rel, data in sorted(payload.items())],
+                      'delete': []},
+     }
++    if a.include_windows_runtime:
++        man['lumiose_release'] = 2
++        man['windows_runtime'] = runtime_from_zip(tree, full_path, out)
+     body = (json.dumps(man, indent=1, sort_keys=True, ensure_ascii=True) + '\n').encode('ascii')
+     sig = rsa_sign(body, n, e, d)
+     if not rsa_verify(body, sig, n, e):
+diff --git a/tools/update/verify_release.py b/tools/update/verify_release.py
+--- a/tools/update/verify_release.py
++++ b/tools/update/verify_release.py
+@@ -59,7 +59,11 @@
+     man = json.loads(body.decode('ascii'))
+     check(body == (json.dumps(man, indent=1, sort_keys=True, ensure_ascii=True) + '\n').encode('ascii'),
+           'release.json is in canonical form (sorted keys, indent 1)')
+-    check(man.get('lumiose_release') == 1, 'format is 1')
++    v2 = man.get('lumiose_release') == 2
++    check((v2 and 'windows_runtime' in man) or
++          (man.get('lumiose_release') == 1 and 'windows_runtime' not in man), 'release format and runtime agree')
++    if v2 and not a.tree:
++        ap.error('--tree is required to verify Windows runtime support for format 2')
+     check(man['version_code'] == man['min_version'], 'min_version equals version_code (min = version)')
+     check(isinstance(man['seq'], int) and man['seq'] >= 1, 'seq is a positive int (%s)' % man['seq'])
+     check(len(man['notes'].encode('utf-8')) <= 400, 'notes are at most 400 bytes')
+@@ -166,6 +170,16 @@
+     check(R.file_sha(upg) == recorded['upgrade_zip_sha256'], 'upgrade zip sha256 = the dry/recorded value')
+     with zipfile.ZipFile(full) as zf:
+         names = zf.namelist()
++        if v2:
++            runtime = man['windows_runtime']
++            support = S.support_fingerprint(lambda rel: zf.read(R.LAUNCHER_PREFIX + rel))
++            check(support == runtime['support_sha256'], 'Windows support files match the signed release')
++            for name in S.WINDOWS_RUNTIME:
++                item = runtime[name]
++                check(obj_ok(item['sha256'], item['size']) and
++                      R.sha(zf.read(R.LAUNCHER_PREFIX + name)) == item['sha256'], 'Windows runtime object ' + name)
++            check(R.sha(zf.read(R.LAUNCHER_PREFIX + 'lasrecomp.dll.a')) == runtime['build/lasrecomp.dll.a']['sha256'],
++                  'Windows import libraries agree')
+         pre = R.LAUNCHER_PREFIX + R.PAYLOAD_DIR + 'prepackaged.subsdk9'
+         check(pre in names and R.sha(zf.read(pre)) == man['mod']['sha256'], 'full zip: prepackaged.subsdk9 = release subsdk9')
+         check(all(R.sha(zf.read(R.LAUNCHER_PREFIX + f['path'])) == f['sha256'] for f in lf),
