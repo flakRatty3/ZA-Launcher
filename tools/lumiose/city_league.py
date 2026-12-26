@@ -4,7 +4,7 @@ import hashlib, mmap, shutil, struct, subprocess, sys, tempfile
 from queue import Queue, Empty
 from threading import Thread
 
-MOD_SHA='a7b390ca84169f67dae73e997981d31a3a42781c86fe15602708d635eebb75d5'
+MOD_SHA='783feb4005ea9325336f5d97b63fb10d6741a409b1994c3b8f4d6cab96aece4d'
 HELPER_SHA='d617591da5239897f89f50b5a597347a6bf2dcf2e86f4916d91556d7feb064db'
 SERVER='127.0.0.1:27778'
 VERSION=0x01050913
