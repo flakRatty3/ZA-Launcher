@@ -75,6 +75,28 @@ def find_model_pack(index, prefix):
     return matches[0]
 
 
+def _pack_offset(fb, count, hashes, offsets, wanted):
+    """Locate a pack by its exact hash without rehashing the path for each entry."""
+    if max(hashes, offsets) + 8*count > len(fb.data):
+        raise ValueError('Truncated game archive index')
+    key = fnv64(wanted)
+    # Z-A 2.0.2 keeps its 64-bit hash table in ascending order.
+    lo, hi = 0, count
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if fb.u64(hashes + 8*mid) < key:
+            lo = mid + 1
+        else:
+            hi = mid
+    if lo < count and fb.u64(hashes + 8*lo) == key:
+        return fb.u64(offsets + 8*lo)
+    # Older or repacked data may use an unsorted table.
+    for i in range(count):
+        if fb.u64(hashes + 8*i) == key:
+            return fb.u64(offsets + 8*i)
+    raise ValueError('Pokémon model pack not found in this game')
+
+
 def read_members(pack, wanted, ooz):
     fb = FlatBuffer(pack)
     if bytes(pack[:8]) != b'ONEPACK\0':
@@ -85,42 +107,37 @@ def read_members(pack, wanted, ooz):
     n, offsets = fb.vector(table[1])
     if n != count:
         raise ValueError('Invalid game archive index')
-    for i in range(n):
-        if fb.u64(hashes + 8*i) != fnv64(wanted):
-            continue
-        off = fb.u64(offsets + 8*i)
-        tab = fb.table(off + fb.u32(off))
-        n_hashes, member_hashes = fb.vector(tab[0])
-        n_files, members = fb.vector(tab[1])
-        if n_files != n_hashes or n_files > 4096:
-            raise ValueError('Invalid Pokémon resource index')
-        total = 0
-        for j in range(n_files):
-            p = members + 4*j
-            ent = fb.table(p + fb.u32(p))
-            comp = pack[ent[1]] if len(ent) > 1 and ent[1] else 0xff
-            size = fb.u64(ent[3]) if len(ent) > 3 and ent[3] else 0
-            length, start = fb.vector(ent[4])
-            if not 0 < size <= MAX_MEMBER or not 0 < length <= MAX_MEMBER:
-                raise ValueError('Invalid Pokémon resource size')
-            total += size
-            if total > MAX_PACK:
-                raise ValueError('Pokémon resource pack is too large')
-            raw = bytes(pack[start:start+length])
-            if len(raw) != length:
-                raise ValueError('Truncated Pokémon resource')
-            if comp == 0xff and length != size:
-                raise ValueError('Invalid uncompressed Pokémon resource')
-            if comp == 0xff or length == size:
-                data = raw
-            else:
-                out = ctypes.create_string_buffer(size + 64)
-                if ooz.ooz_decompress(raw, length, out, size) != size:
-                    raise ValueError('Could not decode a Pokémon resource')
-                data = out.raw[:size]
-            yield fb.u64(member_hashes + 8*j), data
-        return
-    raise ValueError('Pokémon model pack not found in this game')
+    off = _pack_offset(fb, n, hashes, offsets, wanted)
+    tab = fb.table(off + fb.u32(off))
+    n_hashes, member_hashes = fb.vector(tab[0])
+    n_files, members = fb.vector(tab[1])
+    if n_files != n_hashes or n_files > 4096:
+        raise ValueError('Invalid Pokémon resource index')
+    total = 0
+    for j in range(n_files):
+        p = members + 4*j
+        ent = fb.table(p + fb.u32(p))
+        comp = pack[ent[1]] if len(ent) > 1 and ent[1] else 0xff
+        size = fb.u64(ent[3]) if len(ent) > 3 and ent[3] else 0
+        length, start = fb.vector(ent[4])
+        if not 0 < size <= MAX_MEMBER or not 0 < length <= MAX_MEMBER:
+            raise ValueError('Invalid Pokémon resource size')
+        total += size
+        if total > MAX_PACK:
+            raise ValueError('Pokémon resource pack is too large')
+        raw = bytes(pack[start:start+length])
+        if len(raw) != length:
+            raise ValueError('Truncated Pokémon resource')
+        if comp == 0xff and length != size:
+            raise ValueError('Invalid uncompressed Pokémon resource')
+        if comp == 0xff or length == size:
+            data = raw
+        else:
+            out = ctypes.create_string_buffer(size + 64)
+            if ooz.ooz_decompress(raw, length, out, size) != size:
+                raise ValueError('Could not decode a Pokémon resource')
+            data = out.raw[:size]
+        yield fb.u64(member_hashes + 8*j), data
 
 
 def shared_texture_reference(folder, reference):
@@ -158,7 +175,8 @@ def read_shared_textures(pack, folder, members, ooz):
             raise ValueError('Conflicting shared texture filenames')
         filenames.add(filename)
         archive_name = 'arc/' + reference.replace('/', '') + '.trpak'
-        matches = [(h, data) for h, data in read_members(pack, archive_name, ooz) if h == fnv64(reference)]
+        wanted = fnv64(reference)
+        matches = [(h, data) for h, data in read_members(pack, archive_name, ooz) if h == wanted]
         if len(matches) != 1 or not matches[0][1].startswith(b'BNTX'):
             raise ValueError('Shared texture member did not match its exact game path')
         data = matches[0][1]
@@ -202,7 +220,8 @@ def read_sibling_textures(pack, index, folder, members, model, ooz):
     for reference in sorted(references):
         directory, filename = reference.rsplit('/', 1)
         base = directory.rsplit('/', 1)[1]
-        resident = [data for h, data in members if h == fnv64(reference)]
+        wanted = fnv64(reference)
+        resident = [data for h, data in members if h == wanted]
         if resident:
             if len(resident) != 1 or not resident[0].startswith(b'BNTX'):
                 raise ValueError('Invalid resident sibling texture')
@@ -221,7 +240,7 @@ def read_sibling_textures(pack, index, folder, members, model, ooz):
             total += sum(len(data) for _, data in entries)
             if total > MAX_PACK: raise ValueError('Sibling resources exceed extraction budget')
             by_pack[name] = entries
-        found = [data for h, data in by_pack[name] if h == fnv64(reference)]
+        found = [data for h, data in by_pack[name] if h == wanted]
         if len(found) != 1 or not found[0].startswith(b'BNTX'):
             raise ValueError(f'Sibling texture missing at exact game path: {reference}')
         if filename in filenames: raise ValueError('Conflicting sibling texture filenames')
@@ -243,8 +262,7 @@ def discover_member_names(base, folder, members):
             companion = name[:-6] + '.tracm'
             if fnv64(folder + '/' + companion) in hashes:
                 safe.add(companion)
-    return {fnv64(folder + '/' + name): name for name in safe
-            if fnv64(folder + '/' + name) in hashes}
+    return {h: name for name in safe if (h := fnv64(folder + '/' + name)) in hashes}
 
 
 def extract(source, library, dest, model, form=0):

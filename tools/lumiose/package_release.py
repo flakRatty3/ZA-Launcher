@@ -19,9 +19,9 @@ APPROVED_BUNDLED_MODS = {
             '96f2b142853fa1515ebce682e770e1241f9081fb000000000000000000000000',
     },
     'tools/lumiose/prepackaged.subsdk9': {
-        # Verdant Garden, private City test (1.5.9 build 19, private).
-        '783feb4005ea9325336f5d97b63fb10d6741a409b1994c3b8f4d6cab96aece4d':
-            '5269355beea2e7cbca4c5c16aadc0b5c3c769858000000000000000000000000',
+        # Verdant Garden, private City test (1.5.9 build 20, private).
+        '65c7ccb076d5d3322b951e7c9f8b608e716bc0170780ab58a337cff1c175eb8a':
+            '0f3c353c93d7a4e7b8d470151639a956725dd5b0000000000000000000000000',
         'e7aaea520e8074763c047e9bab7a0de2ae79ed4953fcc7a91c0f36469411e5f9':
             'ea3373963a6032742895e9d15128388a67df2ac1000000000000000000000000',
         'ccf73f151ec203f39cb0f2e49828d046aa699d83273b3c7edb4e9a5f2a3b5786':

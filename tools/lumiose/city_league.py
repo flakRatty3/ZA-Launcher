@@ -3,11 +3,12 @@ from pathlib import Path
 import hashlib, mmap, shutil, struct, subprocess, sys, tempfile
 from queue import Queue, Empty
 from threading import Thread
+from concurrent.futures import ThreadPoolExecutor
 
-MOD_SHA='783feb4005ea9325336f5d97b63fb10d6741a409b1994c3b8f4d6cab96aece4d'
+MOD_SHA='65c7ccb076d5d3322b951e7c9f8b608e716bc0170780ab58a337cff1c175eb8a'
 HELPER_SHA='d617591da5239897f89f50b5a597347a6bf2dcf2e86f4916d91556d7feb064db'
 SERVER='127.0.0.1:27778'
-VERSION=0x01050913
+VERSION=0x01050914
 NAME='!LumioseCityLeague-v1'
 TEAM='world/ik_data/trainer/trdata/trdata_array.bin'
 
@@ -37,44 +38,70 @@ def table(root,game,env):
     return result.stdout[0],result.stdout[1:]
 
 def layer(root,game,env):
-    from league_assets import prepare
+    from league_assets import digest, inventory, prepare_with_manifest
     check_files(root)
-    source=prepare(root,game)
-    base,data=table(root,game,env)
+    source,assets=prepare_with_manifest(root,game)
     mods=root/'mods'
     target=mods/NAME
     if mods.resolve()!=mods or target.resolve()!=target:
         raise RuntimeError('Redirected mods folder. Use a clean City install.')
     mods.mkdir(exist_ok=True)
-    if target.exists():
-        if not (target/'.city-managed').is_file():raise RuntimeError('City mod directory already in use.')
-        # Never remove or replace any unrecognized file in a player's mods folder.
-        allowed={f.relative_to(source) for f in source.rglob('*') if f.is_file()}
-        if any(x.resolve()!=x or x.is_symlink() or (x.is_file() and x!=target/'.city-managed'
-              and (not x.is_relative_to(target/'romfs') or x.relative_to(target/'romfs') not in allowed))
-              for x in target.rglob('*')):
-            raise RuntimeError('Unexpected files in City overlay. Move this folder aside before launching.')
+    expected={'romfs/'+key:value for key,value in assets.items()}
+    expected['.city-managed']=(1,digest(b'1'))
+    exists=target.exists()
+    if exists:
+        # The native reader always samples the current party. Independently check
+        # the mounted copy against the pinned manifest, even on a warm launch.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending=pool.submit(table,root,game,env)
+            try:
+                current=inventory(target,expected)
+            except ValueError as exc:
+                raise RuntimeError('Unexpected files in City overlay. Move this folder aside before launching.') from exc
+            if current.get('.city-managed')!=expected['.city-managed']:
+                raise RuntimeError('City mod directory already in use.')
+            base,data=pending.result()
+    else:
+        base,data=table(root,game,env)
     if data is None:
-        if target.exists():shutil.rmtree(target)
+        if exists:shutil.rmtree(target)
         print('Gym League will activate on the next launch after a party has been saved.',flush=True)
         return None
-    if len(data)!=(source/TEAM).stat().st_size:raise RuntimeError('Incorrect gym team table size')
+    if len(data)!=assets[TEAM][0]:raise RuntimeError('Incorrect gym team table size')
     others=[d for d in mods.iterdir() if d!=target and not d.name.startswith(('.','_')) and (d/'romfs').is_dir()]
     if len(others)>=15:raise RuntimeError('No native layer slot available for the Gym League.')
     for other in others:
-        if any((other/'romfs'/f.relative_to(source)).is_file() for f in source.rglob('*') if f.is_file()):
+        if any((other/'romfs'/name).is_file() for name in assets):
             raise RuntimeError('A mod overrides Gym League resources. Move it out of mods first.')
-    with tempfile.TemporaryDirectory(dir=mods,prefix='.league-') as tmp:
-        staging=Path(tmp)/'next'
-        shutil.copytree(source,staging/'romfs')
-        (staging/'.city-managed').write_text('1')
-        (staging/'romfs'/TEAM).write_bytes(data)
-        prior=Path(tmp)/'previous'
-        if target.exists():target.rename(prior)
-        try:staging.rename(target)
-        except BaseException:
-            if prior.exists():prior.rename(target)
-            raise
+    team='romfs/'+TEAM
+    expected[team]=(len(data),digest(data))
+    changed={name for name in expected if not exists or current.get(name)!=expected[name]}
+    if changed:
+        with tempfile.TemporaryDirectory(dir=mods,prefix='.league-') as tmp:
+            staged=Path(tmp)/'next'
+            if changed=={team} and (target/team).parent.is_dir():
+                # A new strongest party member only changes the trainer table.
+                staged.write_bytes(data)
+                staged.replace(target/team)
+            else:
+                # Install or repair a complete set without modifying the source.
+                for name,(size,sha) in assets.items():
+                    path=staged/'romfs'/name
+                    path.parent.mkdir(parents=True,exist_ok=True)
+                    if name==TEAM:
+                        path.write_bytes(data)
+                    else:
+                        content=(source/name).read_bytes()
+                        if len(content)!=size or digest(content)!=sha:
+                            raise RuntimeError('Gym resource changed during installation.')
+                        path.write_bytes(content)
+                (staged/'.city-managed').write_bytes(b'1')
+                prior=Path(tmp)/'previous'
+                if exists:target.rename(prior)
+                try:staged.rename(target)
+                except BaseException:
+                    if prior.exists():prior.rename(target)
+                    raise
     print(f'Gym League ready. 76 resources verified. Highest party level {base}.',flush=True)
     return base
 

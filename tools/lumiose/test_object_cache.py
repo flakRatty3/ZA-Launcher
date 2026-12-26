@@ -5,10 +5,35 @@ import tempfile
 import unittest
 
 from fast_retarget import changed_words
-from object_cache import ObjectCache, build_key, digest, file_matches, restore_sources, save_sources, vanilla_index
+from object_cache import ObjectCache, build_key, digest, file_matches, restore_sources, save_sources, vanilla_index, compiler_workers
 
 
 class CacheTests(unittest.TestCase):
+    def test_memory_limits_bound_parallel_compilers(self):
+        self.assertEqual(compiler_workers(32, 12000), 12)
+        self.assertEqual(compiler_workers(32, 3072), 4)
+        self.assertEqual(compiler_workers(2, 900), 1)
+        self.assertEqual(compiler_workers(32), 6)
+
+    def test_bootstrap_objects_need_the_same_source_and_abi(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'generated.o'
+            source.write_bytes(b'compiled content')
+            bootstrap = ObjectCache(root/'first', 'abi')
+            final = ObjectCache(root/'final', 'abi')
+            bootstrap.store('source', source)
+            obj, kind = final.lookup_with_bootstrap('source', bootstrap)
+            self.assertEqual(kind, 'bootstrap')
+            final.prune()
+            self.assertEqual(obj.read_bytes(), source.read_bytes())
+            self.assertEqual(final.lookup_with_bootstrap('patched', bootstrap), (None, 'compiled'))
+            other = ObjectCache(root/'final', 'abi2')
+            self.assertEqual(other.lookup_with_bootstrap('source', bootstrap), (None, 'compiled'))
+            obj.write_bytes(b'corrupt')
+            self.assertEqual(final.lookup_with_bootstrap('source', bootstrap), (None, 'compiled'))
+            final.store('source', source)
+            self.assertEqual(final.lookup_with_bootstrap('source', bootstrap)[1], 'cached')
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

@@ -8,6 +8,29 @@ import shutil
 import tempfile
 
 
+def compiler_workers(cpu_count, available_mb=None):
+    """Limit concurrent compiler processes on machines also running the game launcher."""
+    target = min(12, max(1, (cpu_count or 4) // 2))
+    if available_mb is None:
+        return min(6, target)
+    return min(target, max(1, (available_mb - 1536) // 384))
+
+
+def windows_available_mb():
+    if os.name != 'nt':
+        return None
+    import ctypes
+    class Memory(ctypes.Structure):
+        _fields_ = [('length', ctypes.c_uint32), ('load', ctypes.c_uint32),
+                    ('total', ctypes.c_uint64), ('free', ctypes.c_uint64),
+                    ('rest', ctypes.c_uint64 * 5)]
+    info = Memory()
+    info.length = ctypes.sizeof(info)
+    if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(info)):
+        return info.free // (1024 * 1024)
+    return None
+
+
 def digest(path):
     h = sha256()
     with path.open('rb') as stream:
@@ -121,6 +144,17 @@ class ObjectCache:
         except (OSError, ValueError):
             pass
         return None
+
+    def lookup_with_bootstrap(self, source_hash, bootstrap):
+        # Both passes build plain generated C with identical flags, headers and CPU.
+        # Keep the two stores independent so pruning a final build can never erase
+        # the bootstrap's working set. No cached object is patched in place.
+        if bootstrap and self.key == bootstrap.key:
+            obj = bootstrap.lookup(source_hash)
+            if obj is not None:
+                return obj, 'bootstrap'
+        obj = self.lookup(source_hash)
+        return (obj, 'cached') if obj is not None else (None, 'compiled')
 
     def store(self, source_hash, output):
         obj, receipt = self.paths(source_hash)

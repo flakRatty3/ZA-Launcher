@@ -1,6 +1,29 @@
 import unittest
+import struct
 from unittest.mock import patch
 import game_ui_models as m
+class PackOffsetTests(unittest.TestCase):
+    def lookup(self, names, wanted):
+        hashes = [m.fnv64(name) for name in names]
+        offsets = list(range(len(names)))
+        data = struct.pack('<%dQ' % (2*len(names)), *hashes, *offsets)
+        return m._pack_offset(m.FlatBuffer(data), len(names), 0, 8*len(names), wanted)
+
+    def test_sorted_exact_first_middle_last(self):
+        names = sorted([str(i) for i in range(513)], key=m.fnv64)
+        for index in (0, 205, 512):
+            self.assertEqual(self.lookup(names, names[index]), index)
+
+    def test_unsorted_and_duplicate(self):
+        names = sorted(['one','two','three'], key=m.fnv64)
+        self.assertEqual(self.lookup(names[::-1], names[0]), 2)
+        self.assertEqual(self.lookup(['one','one'], 'one'), 0)
+
+    def test_missing_and_truncated(self):
+        with self.assertRaises(ValueError): self.lookup([], 'absent')
+        with self.assertRaises(ValueError): self.lookup(['one'], 'two')
+        with self.assertRaises(ValueError): m._pack_offset(m.FlatBuffer(bytes(15)), 1, 0, 8, 'one')
+
 class SharedMaterialTests(unittest.TestCase):
  def test_game_path(self):
   self.assertEqual(m.shared_texture_reference('ik_pokemon/data/pm0001/pm0001_00_00','../../../share/specular_prb/poke_metal_default_prb/poke_metal_default_prb.bntx'),'ik_pokemon/share/specular_prb/poke_metal_default_prb/poke_metal_default_prb.bntx')
