@@ -151,12 +151,23 @@ def main():
         raise boot.PlayerError('Lumiose could not read %s (%s). Close other programs and start again.' % (revision.name, exc)) from exc
     log_event(f'Launcher started; initial setup required: {first_setup}; game-code revision check required: {current_revision != GAME_CODE_REVISION}')
     channel = selfupdate.read_channel(ROOT, log_event)
+    city = WINDOWS and (mod / 'city-test.txt').is_file()
+    if city:
+        import city_league
+        city_league.check_files(ROOT)
+        if channel!='test':
+            raise boot.PlayerError('This private City build requires its test channel. Keep it separate from your live install.')
     check_updates = channel not in ('off', 'test')
     if not (mod / 'channel.txt').exists() and selfupdate.saved_channel(ROOT) not in (None, 'live'):
         print('lumiose/channel.txt is missing: updates are back on (channel live). Write off or test in that file to stop them.', flush=True)
-    if channel in ('off', 'test'):
+    if city:
+        print('Lumiose City test | Verdant Garden and Mega Dimension | Private session', flush=True)
+        print('Public updates are off. Keep this test in a separate folder.', flush=True)
+    elif channel in ('off', 'test'):
         print('Updates are off for this install (channel %s). Write live in lumiose/channel.txt to turn them on.' % channel, flush=True)
     existing_server = _config_server(config)
+    if city:
+        existing_server=city_league.SERVER
 
     # 1. Release and launcher updates, signed and checked. The boot shim has already counted this start.
     try:
@@ -231,6 +242,9 @@ def main():
                          '--zig', str(ROOT / 'zig'), '--server', server]
             cmd = setup_cmd.copy()
             recomp = release.windows_recomp
+            if city:
+                recomp=selfupdate.WindowsRecompOffer(ROOT/'tools/lumiose/prepackaged.subsdk9',
+                                                     city_league.VERSION,city_league.MOD_SHA)
             # One compile: when the release's mod is already on the card, prepare that one instead of the bundled copy.
             if recomp is not None:
                 cmd += ['--candidate', str(recomp.path), '--recomp-release', str(recomp.version_code), recomp.sha256]
@@ -239,7 +253,7 @@ def main():
             desktop_notice('Lumiose Online', 'Preparing the online mod. This may take several minutes.')
             boot.set_phase(ROOT, 'prepare')
             result = subprocess.run(cmd, cwd=ROOT)
-            if result.returncode and recomp is not None and not state.exists() and not release.cycle:
+            if result.returncode and recomp is not None and not state.exists() and not release.cycle and not city:
                 log_event('Windows Recomp preparation did not finish. Trying the bundled mod.')
                 print('Windows Recomp preparation did not finish. Trying the bundled mod.', flush=True)
                 result = subprocess.run(setup_cmd, cwd=ROOT)
@@ -252,6 +266,8 @@ def main():
             raise boot.PlayerError('Lumiose configuration is missing. Your save files have not been changed.')
         # Rewrite paths when the player moves the installed folder.
         cfg = json.loads(config.read_text(encoding='utf-8'))
+        if city:
+            cfg['gym_league']=True
         cfg.update(install=str(ROOT), reference=str(ROOT / 'lumiose/subsdk9'),
                    vanilla=str(ROOT / 'extracted' / GAME_LIBRARY), zig=str(ROOT / 'zig'),
                    cache=str(ROOT / 'extracted/.gamebuild'), server=server)
@@ -265,6 +281,14 @@ def main():
     boot.set_phase(ROOT, 'prepare')
     try:
         launch_options = dict(prepare_only=prepare_only, check_updates=check_updates)
+        if city and not first_setup:
+            from release_cycle import packaged_upgrade, prepared_hash
+            current=json.loads(state.read_text(encoding='utf-8'))
+            if prepared_hash(current)!=city_league.MOD_SHA:
+                offer=packaged_upgrade(ROOT)
+                if not offer or offer.sha256!=city_league.MOD_SHA:
+                    raise boot.PlayerError('A different mod or pending download is present. Use a separate City test folder.')
+                launch_options['windows_recomp']=offer
         if release.cycle:
             launch_options['cycle'] = release.cycle
             if release.cycle.changed:

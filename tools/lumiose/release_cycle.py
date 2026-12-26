@@ -32,13 +32,18 @@ def packaged_upgrade(root):
     try:
         active = su._read_json(root / 'lumiose/update-state.json', {})
         installed = su.active_mod_version(root)
-        if installed is None or active.get('windows_recomp') or su.game_running(root):
+        private_city = (root/'lumiose/city-test.txt').is_file() and su.read_channel(root,lambda *_:None)=='test'
+        if installed is None or (active.get('windows_recomp') and not private_city) or su.game_running(root):
             return None
         bundle = root / 'tools/lumiose/prepackaged.subsdk9'
         if not bundle.is_file() or bundle.stat().st_size > su.MOD_SIZE_MAX:
             return None
         digest = su._file_sha(bundle)
         code = PACKAGED.get(digest)
+        if private_city:
+            from city_league import MOD_SHA, VERSION
+            if digest!=MOD_SHA:return None
+            code=VERSION
         if not code or code <= installed:
             return None
         if (root / MOD).is_file() and su._file_sha(root / MOD) != active.get('download_hash'):

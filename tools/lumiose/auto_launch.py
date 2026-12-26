@@ -128,6 +128,7 @@ def launch(config_path, prepare_only=False, *, check_updates=True, windows_recom
             candidate = active_module
         try:
             print('Refreshing Lumiose compatibility...' if refresh else
+                  'Preparing the Gym League update included with this City build...' if (mod_dir/'city-test.txt').is_file() else
                   'A Lumiose update was downloaded. Preparing it for ZA Recomp...', flush=True)
             # Keep all generated files outside the active installation until verified.
             work_root = mod_dir / 'update-work'
@@ -210,7 +211,7 @@ def launch(config_path, prepare_only=False, *, check_updates=True, windows_recom
             print('Lumiose update prepared and applied.', flush=True)
             break
         except (OSError, RuntimeError, ValueError) as exc:
-            if cycle:
+            if cycle or (mod_dir/'city-test.txt').is_file():
                 raise
             if migrating or (recomp_active and downloaded and not isinstance(exc, StaleCandidate)):
                 # [Matroskin] Keep the active version when a candidate fails Windows Recomp preparation.
@@ -258,7 +259,13 @@ def launch(config_path, prepare_only=False, *, check_updates=True, windows_recom
     env.pop('LUMIOSE_UI_TEST_MODEL_FRAME', None)
     update_compat.bind_active(active, state, env)
     env.pop('LUMIOSE_GYM_LEAGUE',None)
-    if cfg.get('gym_league') is True:
+    city = WINDOWS and (mod_dir/'city-test.txt').is_file()
+    if city:
+        import city_league
+        if cfg.get('server')!=city_league.SERVER or state['active_hashes'].get('subsdk9')!=city_league.MOD_SHA:
+            raise RuntimeError('The Gym League needs the exact local City module and private endpoint.')
+        city_league.layer(install,game,env)
+    elif cfg.get('gym_league') is True:
         from league_assets import prepare as prepare_league
         prepare_league(install,game)
         env['LUMIOSE_GYM_LEAGUE']='1'
@@ -292,6 +299,7 @@ def launch(config_path, prepare_only=False, *, check_updates=True, windows_recom
     if not check_updates:
         env['LARECOMP_NO_UPDATE_CHECK'] = '1'
     if not prepare_only:
+        relay=city_league.start_relay(install) if city else None
         preview = None
         try:
             from model_preview_launcher import start as start_model_preview
@@ -302,9 +310,14 @@ def launch(config_path, prepare_only=False, *, check_updates=True, windows_recom
             process = subprocess.Popen([str(install / EXECUTABLE), str(game)], cwd=str(install), env=env,
                                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except Exception:
+            if relay is not None:
+                relay.stdin.close()
             if preview is not None:
                 preview.stop()
             raise
+        if relay is not None:
+            relay.stdin.write((str(process.pid)+'\n').encode('ascii'))
+            relay.stdin.close()
         if preview is not None:
             try:
                 preview.attach(process.pid)
