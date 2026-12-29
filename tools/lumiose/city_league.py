@@ -29,7 +29,8 @@ def index_bytes(game):
 def table(root,game,env):
     idx=index_bytes(game)
     if not 0<len(idx)<=(32<<20):raise RuntimeError('Incorrect gym resource index size')
-    result=subprocess.run([str(root/'tools/lumiose/city-league.exe')],cwd=root,env=env,
+    reader='city-league.exe' if enabled(root) else 'league-reader.exe'
+    result=subprocess.run([str(root/'tools/lumiose'/reader)],cwd=root,env=env,
         input=struct.pack('<I',len(idx))+idx,capture_output=True,timeout=45,
         creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     if result.returncode==10:return None,None
@@ -37,9 +38,14 @@ def table(root,game,env):
         raise RuntimeError('The native Gym League reader rejected this game index or cache.')
     return result.stdout[0],result.stdout[1:]
 
-def layer(root,game,env):
+def layer(root,game,env,*,managed=False):
     from league_assets import digest, inventory, prepare_with_manifest
-    check_files(root)
+    if managed:
+        reader=root/'tools/lumiose/league-reader.exe'
+        if enabled(root) or reader.resolve()!=reader or digest(reader.read_bytes())!=HELPER_SHA:
+            raise RuntimeError('The Gym League reader needs the full Windows update.')
+    else:
+        check_files(root)
     source,assets=prepare_with_manifest(root,game)
     mods=root/'mods'
     target=mods/NAME

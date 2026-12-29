@@ -99,17 +99,10 @@ def stage(root, state, result, m, raw, signature, timeout, log, may_restart, pin
     if su._is_blacklisted(state, seq, int(time.time()), ch):
         return defer('This release was rolled back recently')
     runtime = m.get('windows_runtime') if su.WINDOWS else None
-    if runtime:
-        try:
-            support = su.support_fingerprint(lambda rel: (root / rel).read_bytes())
-        except OSError:
-            support = None
-        if support != runtime['support_sha256']:
-            return defer('The Windows support files differ. Use the full launcher ZIP for this release.')
     active = su._read_json(root / 'lumiose/update-state.json', {})
     installed = su.active_mod_version(root)
     native = su.WINDOWS and 'windows_recomp' in m
-    if active.get('windows_recomp') and not native:
+    if (result.managed or active.get('windows_recomp')) and not native:
         return defer('The release has no Windows Recomp target')
     target = m['windows_recomp'] if native else m
     code, mod = target['version_code'], target['mod']
@@ -119,11 +112,54 @@ def stage(root, state, result, m, raw, signature, timeout, log, may_restart, pin
             (not active.get('windows_recomp') or prepared_hash(active) != mod['sha256']))):
         return defer('Keeping the current or newer mod')
     ready = installed == code and prepared_hash(active) == mod['sha256']
+    # Native releases stage under the launcher work directory. Leave any queued
+    # legacy card file intact and never import it into the managed install.
     if not native and (root / MOD).is_file():
         su._check_dest(root / MOD, root)
         card_hash = su._file_sha(root / MOD)
         if card_hash not in (mod['sha256'], active.get('download_hash'), prepared_hash(active)):
             return defer('A separate mod download on the card has not been processed yet')
+
+    def approve(kind):
+        # Decline before any downloads or journal changes. A restart uses the
+        # previous approval for the exact signed bytes that were pinned.
+        if pinned or result.approval is None:
+            return True
+        result.cancelled = True
+        try:
+            accepted = result.approval(root, m['launcher']['rev'], code, kind)
+        except Exception as exc:
+            result.fault = 'Could not open the Lumiose update window. ' + str(exc)
+            return False
+        result.cancelled = not accepted or kind == 'full'
+        return not result.cancelled
+
+    if runtime:
+        try:
+            support = su.support_fingerprint(lambda rel: (root / rel).read_bytes())
+        except OSError:
+            support = None
+        if support != runtime['support_sha256']:
+            if not pinned:
+                approve('full')
+            return defer('The Windows support files differ. Use the full launcher ZIP for this release.')
+    bundled = root / 'tools/lumiose/prepackaged.subsdk9'
+    local_mod = (native and result.managed and not ready and not pinned and
+                 su._matches(bundled, mod['sha256'], mod['size']))
+    if not pinned and installed is not None and result.approval is not None:
+        previous_rev = su._as_int(state.get('launcher_rev'), su.BUILD_LAUNCHER_REV)
+        launcher_changed = m['launcher']['rev'] > previous_rev
+        # The full ZIP's Update button was already the user's decision. Reuse its
+        # exact signed contents only if nothing else needs downloading or deleting.
+        packaged = (local_mod and m['launcher']['rev'] == su.BUILD_LAUNCHER_REV and
+                    all(su._matches(root/f['path'],f['sha256'],f['size']) for f in m['launcher']['files']) and
+                    not any((root/p).exists() for p in m['launcher'].get('delete',[])) and
+                    (not runtime or all(su._matches(root/p,runtime[p]['sha256'],runtime[p]['size'])
+                                        for p in su.WINDOWS_RUNTIME)))
+        if (launcher_changed or not ready) and not packaged:
+            kind = ('launcher' if ready else 'both') if launcher_changed else 'mod'
+            if not approve(kind):
+                return result
 
     def ensure(rel, item, *, force=False):
         su._safe_rel(rel)
@@ -139,6 +175,12 @@ def stage(root, state, result, m, raw, signature, timeout, log, may_restart, pin
         if matches:
             tmp.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(dest, tmp)
+        elif rel == NATIVE and local_mod:
+            su._check_dest(bundled, root)
+            tmp.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(bundled, tmp)
+            if not su._matches(tmp, item['sha256'], item['size']):
+                raise su.UpdateError('The packaged mod changed while being copied')
         else:
             su._download(m['obj_base'], item['sha256'], item['size'], tmp, timeout)
         staged[rel] = tmp

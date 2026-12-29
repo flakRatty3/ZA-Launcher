@@ -1,4 +1,5 @@
 from pathlib import Path
+from contextlib import nullcontext
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -27,8 +28,8 @@ class CaptureRetryTest(unittest.TestCase):
         def start(*args, **kwargs):
             text = text_by_attempt[len(attempts)]
             attempts.append(text)
-            return FakeProcess(text, kwargs['stdout'])
-        with patch.object(auto_prepare.subprocess, 'Popen', side_effect=start), patch.object(auto_prepare.time, 'sleep'):
+            return nullcontext((FakeProcess(text, kwargs['stdout']), None))
+        with patch.object(auto_prepare, '_probe_process', side_effect=start), patch.object(auto_prepare.time, 'sleep'):
             auto_prepare.capture(root / 'app', root, root, root / 'mod', root / 'lib', root / 'game', 'a' * 40,
                                  snapshot=True, secs=0.05)
         return attempts

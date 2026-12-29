@@ -52,6 +52,15 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(launch.call_count, 1)
             self.assertEqual(json.loads(self.state.read_text()), self.initial)
 
+    def test_managed_offline_preserves_queued_download_and_skips_native_check(self):
+        self.download.write_bytes(b'old mod waiting on card')
+        with patch.object(launcher.subprocess, 'run') as prepare, patch.object(launcher.subprocess, 'Popen') as launch:
+            launcher.launch(self.config, managed=True, check_updates=False)
+            prepare.assert_not_called()
+            self.assertEqual(launch.call_args.kwargs['env']['LARECOMP_NO_UPDATE_CHECK'], '1')
+            self.assertEqual(self.download.read_bytes(), b'old mod waiting on card')
+            self.assertEqual(json.loads(self.state.read_text()), self.initial)
+
     def test_download_matching_active_module_is_not_rebuilt(self):
         self.download.write_bytes((self.mod / 'subsdk9').read_bytes())
         with patch.object(launcher.subprocess, 'run') as prepare, patch.object(launcher.subprocess, 'Popen') as launch:
@@ -309,7 +318,7 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(updated, json.loads(self.state.read_text()))
         self.assertEqual(updated['download_hash'], launcher.digest(self.download))
         self.assertEqual(updated['compat_revision'], launcher.PREPARED_COMPAT_REVISION)
-        self.assertTrue(updated['version_dir'].endswith('-win3'))
+        self.assertTrue(updated['version_dir'].endswith(launcher.PREPARED_VERSION_SUFFIX))
         self.assertEqual(updated['active_hashes']['subsdk9'], self.initial['active_hashes']['subsdk9'])
 
 

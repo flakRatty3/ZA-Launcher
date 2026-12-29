@@ -16,7 +16,7 @@ from datetime import datetime
 
 ROOT = Path(__file__).resolve().parents[2]
 GAME_CODE_REVISION = 'launcher-title-offset-null-guard-v1'
-LAUNCHER_VERSION = 'v0.1.38.6'
+LAUNCHER_VERSION = 'v0.1.38.7'
 # The relay used when no release has been read yet; an address in a verified release replaces it.
 DEFAULT_SERVER = '135.148.167.226:27777'
 sys.path[:0] = [str(ROOT / 'python-deps'), str(ROOT / 'tools' / 'lumiose')]
@@ -28,6 +28,53 @@ RESTART = boot.RESTART
 HEALTHY = boot.HEALTHY
 NEUTRAL = boot.NEUTRAL
 GAME_LIBRARY_QUERY = '--lumiose-game-library-id'
+
+
+def check_legacy_transition(root):
+    """The old native updater owns its own journal. Never mix a partial ZIP with a signed cycle."""
+    if (root / '_update/pending.txt').exists():
+        raise boot.PlayerError(
+            'A previous Windows update did not finish. Close all launcher windows and try again. '
+            'If this repeats, keep this folder and your saves intact. Extract the complete Windows ZIP '
+            'to a separate folder from https://lumioseonline.site/get/launcher.')
+
+
+def finish_legacy_transition(root, release):
+    """Retire the .6 updater's exact committed ZIP on a subsequent verified, stable launch.
+
+    The managed app suppresses the native GitHub poll, which also used to run
+    broad cleanup. Keep the backup, rollback journal, arbitrary .old files
+    and any unfinished transfer. Cleanup never fetches another release.
+    """
+    marker = root / '_updated.txt'
+    work = root / '_update'
+    try:
+        if (not marker.is_file() or not release.verified or release.errors or not release.cycle
+                or release.cycle.changed or boot.has_pending(root)):
+            return
+        installer = release.cycle.release.get('windows_installer')
+        if not isinstance(installer, dict) or installer.get('tag') != LAUNCHER_VERSION:
+            return
+        lock = root / '_update.lock'
+        plan = work / 'committed.txt'
+        archive = work / 'ZA-Recomp-windows.zip'
+        for path in (marker, lock, plan, archive):
+            selfupdate._check_dest(path, root)
+        # The .6 updater opens this file exclusively during installation.
+        with lock.open('rb'):
+            if (work / 'pending.txt').exists() or not plan.is_file() or plan.stat().st_size > 4 << 20:
+                return
+            if marker.stat().st_size > 64 or marker.read_bytes() != LAUNCHER_VERSION.encode('ascii'):
+                return
+            if b'1\tlasrecomp.exe' not in plan.read_bytes().splitlines():
+                return
+            if archive.exists():
+                if not selfupdate._matches(archive, installer.get('sha256'), installer.get('size')):
+                    return
+                archive.unlink()
+            marker.unlink()
+    except (OSError, selfupdate.UpdateError) as exc:
+        log_event('Previous Windows download cleanup postponed (%s).' % exc)
 
 
 def log_event(message):
@@ -157,7 +204,11 @@ def main():
         city_league.check_files(ROOT)
         if channel!='test':
             raise boot.PlayerError('This private City build requires its test channel. Keep it separate from your live install.')
-    check_updates = channel not in ('off', 'test')
+    managed = WINDOWS and channel == 'live' and (selfupdate.BUILD_LAUNCHER_REV >= 2 or
+                                               (ROOT / 'tools/lumiose/LumioseUpdate.exe').is_file())
+    if managed:
+        check_legacy_transition(ROOT)
+    check_updates = channel not in ('off', 'test') and not managed
     if not (mod / 'channel.txt').exists() and selfupdate.saved_channel(ROOT) not in (None, 'live'):
         print('lumiose/channel.txt is missing: updates are back on (channel live). Write off or test in that file to stop them.', flush=True)
     if city:
@@ -171,9 +222,20 @@ def main():
 
     # 1. Release and launcher updates, signed and checked. The boot shim has already counted this start.
     try:
-        release = selfupdate.run(ROOT, channel=channel, log=log_event, may_restart=not restarted, coordinated=True)
+        opts = {}
+        if managed:
+            opts['managed'] = True
+        if managed and not first_setup and not restarted and not boot.has_pending(ROOT):
+            from update_prompt import ask
+            opts['approval'] = ask
+        release = selfupdate.run(ROOT, channel=channel, log=log_event, may_restart=not restarted, coordinated=True, **opts)
     except Exception as exc:  # run() does not raise; this is only a guard
         release = selfupdate.Result(channel=channel, fault='update check failed unexpectedly: %s: %s' % (type(exc).__name__, exc))
+    if release.cancelled:
+        if release.fault:
+            raise boot.PlayerError(release.fault)
+        log_event('Update postponed. The installed version has been kept.')
+        return NEUTRAL
     if release.restart:
         return RESTART
     if (ROOT / selfupdate.WORK_REL / 'journal.json').exists():
@@ -242,6 +304,12 @@ def main():
                          '--zig', str(ROOT / 'zig'), '--server', server]
             cmd = setup_cmd.copy()
             recomp = release.windows_recomp
+            if managed and recomp is None:
+                import update_prompt
+                try:
+                    recomp = update_prompt.bundled(ROOT)
+                except (OSError, RuntimeError) as exc:
+                    raise boot.PlayerError('Could not verify first-time setup. Retry or get the full launcher at ' + update_prompt.DOWNLOAD) from exc
             if city:
                 recomp=selfupdate.WindowsRecompOffer(ROOT/'tools/lumiose/prepackaged.subsdk9',
                                                      city_league.VERSION,city_league.MOD_SHA)
@@ -253,7 +321,7 @@ def main():
             desktop_notice('Lumiose Online', 'Preparing the online mod. This may take several minutes.')
             boot.set_phase(ROOT, 'prepare')
             result = subprocess.run(cmd, cwd=ROOT)
-            if result.returncode and recomp is not None and not state.exists() and not release.cycle and not city:
+            if result.returncode and recomp is not None and not state.exists() and not release.cycle and not city and not managed:
                 log_event('Windows Recomp preparation did not finish. Trying the bundled mod.')
                 print('Windows Recomp preparation did not finish. Trying the bundled mod.', flush=True)
                 result = subprocess.run(setup_cmd, cwd=ROOT)
@@ -266,7 +334,8 @@ def main():
             raise boot.PlayerError('Lumiose configuration is missing. Your save files have not been changed.')
         # Rewrite paths when the player moves the installed folder.
         cfg = json.loads(config.read_text(encoding='utf-8'))
-        if city:
+        if city or (managed and (release.windows_recomp or
+                                 selfupdate._read_json(state, {}).get('windows_recomp'))):
             cfg['gym_league']=True
         cfg.update(install=str(ROOT), reference=str(ROOT / 'lumiose/subsdk9'),
                    vanilla=str(ROOT / 'extracted' / GAME_LIBRARY), zig=str(ROOT / 'zig'),
@@ -281,6 +350,8 @@ def main():
     boot.set_phase(ROOT, 'prepare')
     try:
         launch_options = dict(prepare_only=prepare_only, check_updates=check_updates)
+        if managed:
+            launch_options['managed'] = True
         if city and not first_setup:
             from release_cycle import packaged_upgrade, prepared_hash
             current=json.loads(state.read_text(encoding='utf-8'))
@@ -291,9 +362,9 @@ def main():
                 launch_options['windows_recomp']=offer
         if release.cycle:
             launch_options['cycle'] = release.cycle
-            if release.cycle.changed:
+            if WINDOWS or release.cycle.changed:
                 launch_options['check_updates'] = False
-        elif (WINDOWS and not first_setup and channel == 'live' and not pending and
+        elif (WINDOWS and not managed and not first_setup and channel == 'live' and not pending and
               not release.fault and any(e.startswith('release site unreachable') for e in release.errors)):
             from release_cycle import packaged_upgrade
             bundle = packaged_upgrade(ROOT)
@@ -318,4 +389,6 @@ def main():
             log_event('Could not record the game-code revision: %s' % exc)
     if prepare_only:
         return NEUTRAL
+    if managed:
+        finish_legacy_transition(ROOT, release)
     return HEALTHY if release.verified else NEUTRAL

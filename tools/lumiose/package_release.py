@@ -19,6 +19,12 @@ APPROVED_BUNDLED_MODS = {
             '96f2b142853fa1515ebce682e770e1241f9081fb000000000000000000000000',
     },
     'tools/lumiose/prepackaged.subsdk9': {
+        '02dcdca20bfa97b0cd25178ba2d4be4444d32e87eff8765c9ea1372d931e60b5':
+            '56870b1e3b03c9bfbc06b20fabc0e696dfea4288000000000000000000000000',
+        '2a0aedecc9eab95813845c0f27dba43f6be181d138babe260096f8f83ab6ff82':
+            '267eed73fcab8a3b373491dabddcc03eedadd004000000000000000000000000',
+        'bf5d7e64b3ba88959055193bd3a8946699d8cead06cae90ae94c8ef293a87221':
+            '7612e9836576cd46af8a24a94d5bb784151ab542000000000000000000000000',
         # Verdant Garden, private City test (1.5.9 build 20, private).
         '65c7ccb076d5d3322b951e7c9f8b608e716bc0170780ab58a337cff1c175eb8a':
             '0f3c353c93d7a4e7b8d470151639a956725dd5b0000000000000000000000000',
@@ -59,6 +65,8 @@ def main():
     p.add_argument('--lasgen', type=Path, help='Freshly built generator folder (otherwise use the support folder)')
     p.add_argument('--build-dir', type=Path, default=ROOT / 'build/win-lumiose-release')
     p.add_argument('--zaprompts', type=Path)
+    p.add_argument('--update-prompt', type=Path, help='Reviewed LumioseUpdate.exe for the managed Windows channel')
+    p.add_argument('--league-reader', type=Path, help='Reviewed party reader for the Windows Gym League')
     p.add_argument('--out', type=Path, required=True, help='Empty destination folder')
     a = p.parse_args()
     out = a.out.resolve()
@@ -112,7 +120,22 @@ def main():
     for n in ('gamelib_entry.c', 'lumiose_test_entry.c'):
         copy_file(ROOT / 'tools' / n, out / 'tools' / n)
     copy_file(ROOT / 'tools/rando/patch_variants.json', out / 'tools/rando/patch_variants.json')
-    shutil.copytree(ROOT / 'tools/lumiose', out / 'tools/lumiose', ignore=shutil.ignore_patterns('__pycache__', '*.subsdk9', 'prepackaged.subsdk9'))
+    shutil.copytree(ROOT / 'tools/lumiose', out / 'tools/lumiose', ignore=shutil.ignore_patterns('__pycache__', '*.subsdk9', 'LumioseUpdate.exe', 'UpdatePrompt.cs'))
+    import selfupdate, update_prompt
+    if a.update_prompt or a.league_reader or selfupdate.BUILD_LAUNCHER_REV >= update_prompt.BRIDGE_REV:
+        from league_assets import DELTA_SHA256
+        from managed_bundle import REVISION
+        from city_league import HELPER_SHA
+        if not a.league_reader or selfupdate._file_sha(a.league_reader) != HELPER_SHA:
+            raise RuntimeError('The reviewed Windows party reader is required')
+        copy_file(a.league_reader, out / 'tools/lumiose/league-reader.exe')
+        stamp_revision(out / 'tools/lumiose/selfupdate.py', REVISION)
+        if not a.update_prompt or selfupdate._file_sha(a.update_prompt) != update_prompt.HELPER_SHA256:
+            raise RuntimeError('The reviewed Windows update dialog is required')
+        if selfupdate._file_sha(out / 'tools/lumiose/league.v1.delta') != DELTA_SHA256:
+            raise RuntimeError('Gym data is missing or mismatched')
+        update_prompt.bundled(ROOT)
+        copy_file(a.update_prompt, out / 'tools/lumiose/LumioseUpdate.exe')
     # Preserve the exact legacy reference and allow only reviewed initial modules.
     approved_mods = APPROVED_BUNDLED_MODS
     for name in approved_mods:
@@ -140,6 +163,22 @@ def main():
         if magic == b'NSO0' and f.relative_to(out).as_posix() not in approved_mods:
             raise RuntimeError(f'Unexpected NSO module: {f}')
     print(f'Packaged {sum(1 for f in out.rglob("*") if f.is_file())} files; only exact approved reference/initial mod NSOs are included; no game modules.')
+
+
+def stamp_revision(file, rev, seq=None):
+    import re
+    if not 2 <= rev <= 65535:
+        raise ValueError('Missing Windows release revision')
+    raw, count = re.subn(rb'(?m)^BUILD_LAUNCHER_REV = [0-9]+(?=\r?$)', b'BUILD_LAUNCHER_REV = '+str(rev).encode(), file.read_bytes())
+    if count != 1:
+        raise ValueError('Expected a single launcher build revision')
+    if seq is not None:
+        if type(seq) is not int or not 1 <= seq < 2**31:
+            raise ValueError('Invalid initial sequence')
+        raw, count = re.subn(rb'(?m)^MIN_SEQ = [0-9]+(?=\r?$)', b'MIN_SEQ = '+str(seq).encode(), raw)
+        if count != 1:
+            raise ValueError('Expected a single release sequence floor')
+    file.write_bytes(raw)
 
 
 if __name__ == '__main__':

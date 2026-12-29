@@ -110,6 +110,9 @@ class Result:
     messages: list = field(default_factory=list)
     windows_recomp: WindowsRecompOffer | None = None
     cycle: object | None = None
+    cancelled: bool = False
+    approval: object | None = field(default=None, repr=False)
+    managed: bool = False
 
     @property
     def verified(self) -> bool:
@@ -651,10 +654,10 @@ def _write_launcher_json(root: Path, state: dict) -> None:
 
 
 def run(root, *, base: str | None = None, channel: str | None = None, n: str = PUBLIC_KEY_N, e: int = PUBLIC_KEY_E,
-        log=print, timeout: float = 20, may_restart: bool = True, coordinated: bool = False) -> Result:
+        log=print, timeout: float = 20, may_restart: bool = True, coordinated: bool = False, approval=None, managed=False) -> Result:
     """Never raises: every failure is returned in the Result (fault or errors)."""
     root = Path(root)
-    res = Result()
+    res = Result(approval=approval, managed=managed)
     try:
         recover(root, log)
     except OSError as exc:  # a locked journal: neutral, tried again on the next start

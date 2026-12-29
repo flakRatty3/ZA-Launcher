@@ -4,6 +4,7 @@ This command operates only in --work; it never installs or changes a save.
 The reference is the verified 1.3.9 recomp module used to locate signatures.
 """
 import argparse
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -115,6 +116,108 @@ def smoke_version(contents, expected_platform=2):
     return [int(x) for x in version.groups()[:4]]
 
 
+@contextmanager
+def _probe_process(command, **kwargs):
+    """Own only the hidden probe and its renderer retries, never the player's game."""
+    if os.name != 'nt':
+        yield subprocess.Popen(command, **kwargs), None
+        return
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    class Limits(c.Structure):
+        # JOBOBJECT_EXTENDED_LIMIT_INFORMATION, with IO_COUNTERS inline.
+        _fields_ = [('times', c.c_longlong * 2), ('flags', w.DWORD),
+                    ('working_set', c.c_size_t * 2), ('active_limit', w.DWORD),
+                    ('affinity', c.c_size_t), ('classes', w.DWORD * 2),
+                    ('io', c.c_ulonglong * 6), ('memory', c.c_size_t * 4)]
+
+    class Accounting(c.Structure):
+        _fields_ = [('times', c.c_longlong * 4), ('faults', w.DWORD),
+                    ('total', w.DWORD), ('active', w.DWORD), ('terminated', w.DWORD)]
+
+    kernel = c.WinDLL('kernel32', use_last_error=True)
+    def api(name, result, *args):
+        fn = getattr(kernel, name)
+        fn.argtypes, fn.restype = args, result
+        return fn
+    new = api('CreateJobObjectW', w.HANDLE, w.LPVOID, w.LPCWSTR)
+    configure = api('SetInformationJobObject', w.BOOL, w.HANDLE, c.c_int, w.LPVOID, w.DWORD)
+    assign = api('AssignProcessToJobObject', w.BOOL, w.HANDLE, w.HANDLE)
+    query = api('QueryInformationJobObject', w.BOOL, w.HANDLE, c.c_int, w.LPVOID, w.DWORD, w.LPVOID)
+    end = api('TerminateJobObject', w.BOOL, w.HANDLE, w.UINT)
+    close = api('CloseHandle', w.BOOL, w.HANDLE)
+    job = new(None, None)
+    if not job:
+        raise c.WinError(c.get_last_error())
+    worker = None
+    def alive():
+        info = Accounting()
+        if not query(job, 1, c.byref(info), c.sizeof(info), None):
+            raise c.WinError(c.get_last_error())
+        return info.active != 0
+    try:
+        limits = Limits()
+        limits.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not configure(job, 9, c.byref(limits), c.sizeof(limits)):
+            raise c.WinError(c.get_last_error())
+        # Block before starting the runtime. Assigning the renderer after launch
+        # races the native address-space retry, which can immediately spawn a child.
+        gate = ("import subprocess,sys\n"
+                "if sys.stdin.buffer.read(1)!=b'1': sys.exit(1)\n"
+                "sys.exit(subprocess.call(sys.argv[1:], stdin=subprocess.DEVNULL))")
+        worker = subprocess.Popen([sys.executable, '-I', '-S', '-c', gate, *command],
+                                  stdin=subprocess.PIPE, **kwargs)
+        with worker.stdin:
+            if not assign(job, int(worker._handle)):
+                raise c.WinError(c.get_last_error())
+            worker.stdin.write(b'1')
+        yield worker, alive
+    finally:
+        try:
+            if worker is not None:
+                # The initial child may already have exited. Its replacement still
+                # belongs to this job. Wait for it to release the DLLs and log files.
+                if alive():
+                    if not end(job, 0):
+                        raise c.WinError(c.get_last_error())
+                    deadline = time.monotonic() + 8
+                    while alive():
+                        if time.monotonic() >= deadline:
+                            raise RuntimeError('The isolated startup check did not close.')
+                        time.sleep(.025)
+                worker.wait(timeout=8)
+        finally:
+            close(job)
+
+
+@contextmanager
+def _capture_log(log, runtime_log):
+    try:
+        with log.open('w', encoding='utf-8') as f:
+            yield f
+    finally:
+        # Windows can report zero active processes before the last inherited
+        # writer has closed. Wait only on sharing violations in our probe logs.
+        if os.name == 'nt':
+            import ctypes as c
+            from ctypes import wintypes as w
+            k = c.WinDLL('kernel32', use_last_error=True)
+            k.CreateFileW.argtypes = (w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE)
+            k.CreateFileW.restype = w.HANDLE
+            k.CloseHandle.argtypes = (w.HANDLE,)
+            deadline = time.monotonic() + 5
+            for path in (log, runtime_log):
+                while True:
+                    handle = k.CreateFileW(str(path), 0x80000000, 1 | 4, None, 3, 0, None)
+                    if handle != w.HANDLE(-1).value:
+                        k.CloseHandle(handle)
+                        break
+                    if c.get_last_error() not in (32, 33) or time.monotonic() >= deadline:
+                        break
+                    time.sleep(.025)
+
+
 def capture(exe, game, work, module, library, gamelib, build_id, *, snapshot, secs=60, expected_platform=None):
     env = os.environ.copy()
     env.update(LARECOMP_DATA_ROOT=str(work), LARECOMP_SAVE_DIR=str(work / 'isolated-save'),
@@ -152,10 +255,10 @@ def capture(exe, game, work, module, library, gamelib, build_id, *, snapshot, se
                 try: parts.append(path.read_text(encoding='utf-8', errors='replace'))
                 except FileNotFoundError: pass
             return '\n'.join(parts)
-        with log.open('w', encoding='utf-8') as f:
-            p = subprocess.Popen([str(exe), str(game), '--play'], cwd=str(exe.parent), env=env,
-                                 stdout=f, stderr=subprocess.STDOUT,
-                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        with _capture_log(log, runtime_log) as f, _probe_process(
+                [str(exe), str(game), '--play'], cwd=str(exe.parent), env=env,
+                stdout=f, stderr=subprocess.STDOUT,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as (p, alive):
             def failure(reason):
                 return RuntimeError(f'{reason} (attempt {attempt + 1}/2, exit code {p.poll()}; logs: {log}, {runtime_log})')
             try:
@@ -164,7 +267,7 @@ def capture(exe, game, work, module, library, gamelib, build_id, *, snapshot, se
                     contents = contents_now()
                     if startup_has_crash(contents):
                         raise failure('Isolated startup reported a crash')
-                    if p.poll() is not None:
+                    if p.poll() is not None and not (alive and alive()):
                         if attempt == 0 and not contents:
                             retry = True
                             break
@@ -183,7 +286,7 @@ def capture(exe, game, work, module, library, gamelib, build_id, *, snapshot, se
                 if not retry:
                     raise failure('Isolated startup did not finish')
             finally:
-                if p.poll() is None:
+                if not alive and p.poll() is None:
                     p.terminate()
                     try: p.wait(timeout=8)
                     except subprocess.TimeoutExpired:

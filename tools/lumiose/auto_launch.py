@@ -55,7 +55,7 @@ def prepared_mod_transition_allowed(version, state, *, refresh, downloaded,
     return False
 
 
-def launch(config_path, prepare_only=False, *, check_updates=True, windows_recomp=None, cycle=None, bundle=None):
+def launch(config_path, prepare_only=False, *, check_updates=True, windows_recomp=None, cycle=None, bundle=None, managed=False):
     cfg = json.loads(config_path.read_text(encoding='utf-8'))
     install = Path(cfg['install']).resolve()
     game = install / 'extracted'
@@ -107,7 +107,7 @@ def launch(config_path, prepare_only=False, *, check_updates=True, windows_recom
             if card_hash != cycle.sha256:
                 raise RuntimeError('The selected mod changed before preparation')
             sources.append('card')
-    elif card_hash and card_hash != baseline:
+    elif not managed and card_hash and card_hash != baseline:
         sources.append('card')
     if linux_refresh or switch_refresh or game_rebuild or windows_refresh:
         sources.append('refresh')
@@ -265,6 +265,9 @@ def launch(config_path, prepare_only=False, *, check_updates=True, windows_recom
         if cfg.get('server')!=city_league.SERVER or state['active_hashes'].get('subsdk9')!=city_league.MOD_SHA:
             raise RuntimeError('The Gym League needs the exact local City module and private endpoint.')
         city_league.layer(install,game,env)
+    elif managed and cfg.get('gym_league') is True:
+        import city_league
+        city_league.layer(install,game,env,managed=True)
     elif cfg.get('gym_league') is True:
         from league_assets import prepare as prepare_league
         prepare_league(install,game)

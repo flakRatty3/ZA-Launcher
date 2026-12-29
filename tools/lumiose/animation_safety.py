@@ -9,6 +9,7 @@ from raid_scope import hardlink_or_copy
 
 GAME_MAIN_SHA256 = '2308530d73b7fea60bb845ad57d9b1f10d3ff213f89c01f73627dc8224f43ef9'
 ROUTINES = {
+    '0fa8930': '1278893336f9dea5fa1d86e0b877798af8d422cfff1f191a195080f1ae63231c',
     '1885a20': '779345c21eaa76dd9f9b25c8338d5581bca36163153aa65cf3b664e3d9e241cb',
     '1886150': '703ff41e1e673d331fdab1a6549181dd7a0b1d0d53668553bb79824635f9dc6d',
     '1888920': '909c1b02ad0fdf148c39d2d02315f378941040fa224452fe14856cf3794ee4f2',
@@ -29,6 +30,12 @@ def insert_once(body, before, after):
 def guard_routine(offset, body):
     if hashlib.sha256(body.encode('utf-8')).hexdigest() != ROUTINES[offset]:
         raise RuntimeError(f'Animation routine main+0x{offset} differs from the checked translation')
+    if offset == '0fa8930':
+        # A menu callback can receive an empty source while a model is being
+        # replaced. Check the pointer already loaded by the game, before +0xa8.
+        # Leave both ownership slots intact for the caller's normal cleanup.
+        load = '    { uint64_t ea = c->x[2] + 0x0ull; uint64_t v = LD64(ea); c->x[11] = (uint64_t)(v); }'
+        return insert_once(body, load, load + '\n    if (c->x[11] == 0) goto L_7000fa8a54;')
     if offset == '1885a20':
         # [Matroskin] This label runs under the existing owner lock for both append paths.
         # Preserve its normal unlock and epilogue on an empty input or tail.
@@ -76,7 +83,7 @@ def prepare(work, generated):
 
     for path in (base / 'main').glob('main_[0-9]*.c'):
         data = path.read_bytes()
-        if b'void f_700188' not in data:
+        if b'void f_700188' not in data and b'void f_7000fa8930(' not in data:
             continue
         source = data.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
         updated, count = FUNCTION.subn(replace, source)
@@ -95,5 +102,5 @@ def prepare(work, generated):
                 target.write_text(replacements[path], encoding='utf-8', newline='\n')
             else:
                 hardlink_or_copy(path, target)
-    print('Guarded four animation routines in the checked Windows game translation.', flush=True)
+    print('Guarded the menu callback and four animation routines in the checked Windows game translation.', flush=True)
     return scoped
